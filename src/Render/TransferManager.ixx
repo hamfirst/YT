@@ -40,7 +40,7 @@ namespace YT
 
         void TransferToFullImage(ImageBuffer & target_image, OpaqueBuffer && buffer) noexcept;
         void TransferToPartialImage(ImageBuffer & target_image, OpaqueBuffer && buffer,
-            int dst_x, int dst_y, int src_width, int src_height) noexcept;
+            std::uint32_t dst_x, std::uint32_t dst_y, std::uint32_t src_width, std::uint32_t src_height) noexcept;
 
     private:
 
@@ -62,14 +62,47 @@ namespace YT
         vk::Queue m_TransferQueue{};
 
         vk::UniqueCommandPool m_CommandPool;
+        vk::UniqueSemaphore m_TransferSemaphore{};
+        std::uint64_t m_TransferSemaphoreValue = 0;
 
         std::atomic_bool m_Running = false;
-        std::counting_semaphore<> m_Semaphore;
+        std::counting_semaphore<> m_ThreadSemaphore;
 
         Thread m_WorkerThread;
 
         Vector<StagingBuffer> m_PendingStagingBuffers;
         ObjectPool<StagingBuffer> m_StagingBufferPool;
 
+    private:
+
+        struct ImageCopyInfo
+        {
+            StagingBuffer * m_StagingBuffer = nullptr;
+            ImageBuffer * m_ImageBuffer = nullptr;
+
+            std::uint64_t m_BufferOffset = 0;
+            std::uint32_t m_DestinationX = 0;
+            std::uint32_t m_DestinationY = 0;
+
+            std::uint32_t m_SourceWidth = 0;
+            std::uint32_t m_SourceHeight = 0;
+        };
+
+        struct BufferCopyInfo
+        {
+            StagingBuffer * m_StagingBuffer = nullptr;
+
+        };
+
+        struct TransferWork
+        {
+            Vector<vk::ImageMemoryBarrier2> m_PreTransferBarriers;
+            Vector<vk::ImageMemoryBarrier2> m_PostTransferBarriers;
+
+            Vector<ImageCopyInfo> m_ImageCopyInfos;
+
+            uint64_t m_WaitSemaphoreValue = 0;
+            uint64_t m_SignalSemaphoreValue = 0;
+        };
     };
 }

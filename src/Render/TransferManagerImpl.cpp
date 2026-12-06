@@ -22,22 +22,36 @@ namespace YT
     TransferManager::TransferManager(vk::Device device, vk::Queue upload_queue, bool enable_worker_thread)
         : m_Device(device)
         , m_TransferQueue(upload_queue)
-        , m_Semaphore{0}
+        , m_ThreadSemaphore{0}
     {
         vk::CommandPoolCreateInfo pool_info;
         pool_info.flags = vk::CommandPoolCreateFlagBits::eResetCommandBuffer;
         pool_info.queueFamilyIndex = GTransferQueueIndex;
         m_CommandPool = m_Device.createCommandPoolUnique(pool_info);
 
+        vk::SemaphoreTypeCreateInfo semaphore_type_create_info;
+        semaphore_type_create_info.setSemaphoreType(vk::SemaphoreType::eTimeline);
+        semaphore_type_create_info.setInitialValue(m_TransferSemaphoreValue);
+
+        vk::SemaphoreCreateInfo semaphore_create_info;
+        semaphore_create_info.pNext = &semaphore_type_create_info;
+
+        m_TransferSemaphore = m_Device.createSemaphoreUnique(semaphore_create_info);
+
         if (enable_worker_thread)
         {
-
+            m_WorkerThread = std::thread(&TransferManager::Run, this);
         }
     }
 
     TransferManager::~TransferManager() noexcept
     {
-
+        if (m_WorkerThread.joinable())
+        {
+            m_Running = false;
+            m_ThreadSemaphore.release();
+            m_WorkerThread.join();
+        }
     }
 
     bool TransferManager::CopyMeritsAsyncThread(std::size_t size)
@@ -52,7 +66,12 @@ namespace YT
 
     void TransferManager::Run() noexcept
     {
+        while (m_Running)
+        {
+            m_ThreadSemaphore.acquire();
 
+
+        }
     }
 
     vk::UniqueCommandBuffer TransferManager::AllocatePrimaryUploadCommandBuffer()
