@@ -11,7 +11,9 @@ import :DeferredDelete;
 
 namespace YT
 {
-    namespace
+    // Named (not anonymous): gtest's TEST_F classes derive from the fixture, and in a module unit
+    // they may not expose a TU-local (anonymous-namespace) base.
+    namespace DeferredDeleteTestDetail
     {
         // Test fixture for DeferredDelete tests
         class DeferredDeleteTest : public ::testing::Test
@@ -75,6 +77,7 @@ namespace YT
             int value;
         };
     }
+    using namespace DeferredDeleteTestDetail;
 
     // Basic functionality tests
     TEST_F(DeferredDeleteTest, DefaultConstruction)
@@ -212,10 +215,4 @@ namespace YT
         }
         EXPECT_EQ(TestObject::GetDestructorCount(), 4);
     }
-}
-
-int main(int argc, char **argv)
-{
-    ::testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
 }

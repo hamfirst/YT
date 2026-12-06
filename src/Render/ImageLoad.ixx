@@ -112,13 +112,13 @@ namespace YT
         Span<const std::byte> m_TexData = {};
     };
 
-    ImageLoadInfo DecodeImage(const Span<const std::byte> & image_file_data) noexcept;
+    ImageLoadInfo DecodeImage(Span<const std::byte> image_file_data) noexcept;
 
-    BackgroundTask<ImageLoadInfo> DecodeImageAsync(const Span<const std::byte> & image_file_data) noexcept;
-    BackgroundTask<ImageLoadInfo> DecodeImageFileAsync(const StringView & file_name) noexcept;
+    BackgroundTask<ImageLoadInfo> DecodeImageAsync(Span<const std::byte> image_file_data) noexcept;
+    BackgroundTask<ImageLoadInfo> DecodeImageFileAsync(StringView file_name) noexcept;
 
     ImageReference CreateImage(const ImageLoadInfo & load_info) noexcept;
 
-    MainThreadTask<ImageReference> LoadImageFromMemory(const Span<const std::byte> & image_data) noexcept;
-    MainThreadTask<ImageReference> LoadImageFromFile(const StringView & file_name) noexcept;
+    MainThreadTask<ImageReference> LoadImageFromMemory(Span<const std::byte> image_data) noexcept;
+    MainThreadTask<ImageReference> LoadImageFromFile(StringView file_name) noexcept;
 }

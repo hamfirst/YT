@@ -91,6 +91,8 @@ namespace YT
     }
 
     export using Mutex = std::mutex;
+    export using RecursiveMutex = std::recursive_mutex;
+    export using BinarySemaphore = std::binary_semaphore;
     export using Thread = std::thread;
 
     constexpr int MaxInt = std::numeric_limits<int>::max();

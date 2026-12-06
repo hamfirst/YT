@@ -7,11 +7,15 @@ module;
 #include <array>
 #include <condition_variable>
 #include <mutex>
+#include <coroutine>
 
 module YT:TransferManagerImpl;
 
 import :RenderTypes;
+import :OpaqueBuffer;
+import :ImageBuffer;
 import :TransferManager;
+import :Coroutine;
 
 namespace YT
 {
@@ -34,6 +38,16 @@ namespace YT
     TransferManager::~TransferManager() noexcept
     {
 
+    }
+
+    bool TransferManager::CopyMeritsAsyncThread(std::size_t size)
+    {
+        return size > 64 * 64 * 4;
+    }
+
+    bool TransferManager::TransferMeritsAsyncThread(std::size_t size)
+    {
+        return size > 512 * 512 * 4;
     }
 
     void TransferManager::Run() noexcept
@@ -63,5 +77,11 @@ namespace YT
         submit_info.setCommandBufferInfos(command_buffer_submit_infos);
 
         return m_TransferQueue.submit2(1, &submit_info, fence);
+    }
+
+    BackgroundTask<void> TransferManager::Copy(const OpaqueBuffer &src_buffer, void *dst)
+    {
+        std::memcpy(dst, src_buffer.GetData(), src_buffer.GetSize());
+        co_return;
     }
 }

@@ -4,7 +4,7 @@ module;
 #include <atomic>
 #include <string>
 
-export module YT:DelegateTests;
+module YT:DelegateTests;
 
 import :Delegate;
 import :Types;
@@ -304,11 +304,4 @@ namespace YT
         auto result = delegate.Execute(std::move(input));
         EXPECT_EQ(*result, 10);
     }
-}
-
-
-int main(int argc, char **argv)
-{
-    ::testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
 }

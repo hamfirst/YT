@@ -30,8 +30,12 @@ namespace YT
     void * AllocateCoroutine(std::size_t size, std::align_val_t alignment) noexcept;
     void FreeCoroutine(void * ptr, std::size_t size) noexcept;
 
-    void RunMainThreadJobsIfNeeded();
+    void RunMainThreadJobsIfNeeded() noexcept;
     void ExecuteSynchronousCoroutineIfNeeded() noexcept;
+
+    void StartJobManager() noexcept;
+    void StopJobManager() noexcept;
+    void RunJobManagerForCurrentThread() noexcept;
 
     export template <typename ReturnType>
     struct ReturnStorage
@@ -68,6 +72,8 @@ namespace YT
         void ScheduleForward() noexcept;
         void ScheduleBackward() noexcept;
 
+        void FinalSuspend() noexcept;
+
         void * GetResultPtr() noexcept;
         const void * GetResultPtr() const noexcept;
 
@@ -80,19 +86,36 @@ namespace YT
         template <typename ReturnType>
         friend class CoroBundle;
 
+        template <typename CoroType>
+        friend struct CoroFinalAwaiter;
+
         std::coroutine_handle<> m_CoroutineHandle = {};
         ThreadContextType m_CoroutineType = {};
         std::coroutine_handle<> m_ReturnHandle = {};
         ThreadContextType m_ReturnType = {};
         JobCompletionTrackingInfo * m_IncrementCounters = nullptr;
         std::thread::id m_OwningThread = {};
-        Mutex * m_Mutex = nullptr;
+        BinarySemaphore * m_Mutex = nullptr;
         void * m_Promise = nullptr;
         void * m_ResultPtr = nullptr;
         CoroBase ** m_PromiseCoroPtr = nullptr;
         bool m_Started : 1 = false;
         bool m_Complete : 1 = false;
         bool m_HasReturnValue : 1 = false;
+    };
+
+    template <typename PromiseType>
+    struct CoroFinalAwaiter
+    {
+        static bool await_ready() noexcept { return false; }
+
+        static void await_suspend(std::coroutine_handle<PromiseType> coroutine_handle) noexcept
+        {
+            auto * coro = coroutine_handle.promise().m_Coro;
+            coro->FinalSuspend();
+        }
+
+        static void await_resume() noexcept {}
     };
 
     /**
@@ -137,7 +160,7 @@ namespace YT
             static auto get_return_object_on_allocation_failure() noexcept { return Coro(); }
 
             static std::suspend_always initial_suspend() noexcept { return {}; }
-            static std::suspend_always final_suspend() noexcept { return {}; }
+            static CoroFinalAwaiter<promise_type> final_suspend() noexcept { return {}; }
 
             template <typename ReturnValueType>
             void return_value(ReturnValueType && value) noexcept
@@ -150,7 +173,6 @@ namespace YT
 
                 Coro * coro = static_cast<Coro *>(m_Coro);
                 coro->m_HasReturnValue = true;
-                coro->ScheduleBackward();
             }
 
             void * operator new(std::size_t size) noexcept { return AllocateCoroutine(size, {}); }
@@ -226,13 +248,12 @@ namespace YT
             static auto get_return_object_on_allocation_failure() noexcept { return Coro(); }
 
             static std::suspend_always initial_suspend() noexcept { return {}; }
-            static std::suspend_always final_suspend() noexcept { return {}; }
+            static CoroFinalAwaiter<promise_type> final_suspend() noexcept { return {}; }
 
             void return_void() noexcept
             {
                 Coro * const coro = static_cast<Coro *>(m_Coro);
                 coro->m_HasReturnValue = true;
-                coro->ScheduleBackward();
             }
 
             void * operator new(std::size_t size) noexcept { return AllocateCoroutine(size, {}); }
@@ -284,6 +305,11 @@ namespace YT
         CoroBundle & operator=(const CoroBundle &) = delete;
         CoroBundle & operator=(CoroBundle &&) = delete;
 
+        ~CoroBundle()
+        {
+            assert(m_OwnedJobs.size() == 0 || m_Completed == true);
+        }
+
         void Reserve(std::size_t count)
         {
             m_OwnedJobs.reserve(count);
@@ -298,6 +324,15 @@ namespace YT
         template <ThreadContextType ThreadType>
         void PushJob(Coro<ReturnType, ThreadType> && coro) noexcept
         {
+            if constexpr (ThreadType == ThreadContextType::Job)
+            {
+                if (m_ContainsJobWork == false)
+                {
+                    m_ContainsJobWork = true;
+                    StartJobManager();
+                }
+            }
+
             // We have to pre-reserve the entire array so we have stable pointers
             assert(m_OwnedJobs.size() < m_OwnedJobs.capacity());
 
@@ -311,8 +346,10 @@ namespace YT
          *
          * Blocks until the completion counter reaches the target value.
          */
-        void WaitForCompletion() const noexcept
+        void WaitForCompletion() noexcept
         {
+            assert(m_Completed == false);
+
             if (m_OwnedJobs.empty())
             {
                 return;
@@ -329,8 +366,22 @@ namespace YT
                     break;
                 }
 
-                WaitForAddr(150000);
+                if (m_ContainsJobWork)
+                {
+                    RunJobManagerForCurrentThread();
+                }
+                else
+                {
+                    WaitForAddr(150000);
+                }
             }
+
+            if (m_ContainsJobWork)
+            {
+                StopJobManager();
+            }
+
+            m_Completed = true;
         }
 
         /**
@@ -356,6 +407,9 @@ namespace YT
         Vector<CoroBase> m_OwnedJobs;
         JobCompletionTrackingInfo m_Counters;
         int m_Target = 0;
+
+        bool m_ContainsJobWork = false;
+        bool m_Completed = false;
     };
 
     export template <typename ReturnType = void>

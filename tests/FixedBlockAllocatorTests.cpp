@@ -6,7 +6,7 @@ module;
 #include <atomic>
 #include <random>
 
-export module YT:FixedBlockAllocatorTests;
+module YT:FixedBlockAllocatorTests;
 
 import :FixedBlockAllocator;
 import :Types;
@@ -256,10 +256,4 @@ namespace YT::Tests
         ASSERT_NE(ptr, nullptr);
         allocator.Free(ptr);
     }
-}
-
-int main(int argc, char **argv)
-{
-    ::testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
 }

@@ -61,7 +61,7 @@ namespace YT
         std::free(ptr);
     }
 
-    void RunMainThreadJobsIfNeeded()
+    void RunMainThreadJobsIfNeeded() noexcept
     {
         if (GetCurrentThreadContext() == ThreadContextType::Main)
         {
@@ -86,6 +86,21 @@ namespace YT
         {
             handle.resume();
         }
+    }
+
+    void StartJobManager() noexcept
+    {
+        g_JobManager->PrepareToRunJobs();
+    }
+
+    void StopJobManager() noexcept
+    {
+        g_JobManager->StopRunningJobs();
+    }
+
+    void RunJobManagerForCurrentThread() noexcept
+    {
+        g_JobManager->RunCurrentThreadJobs();
     }
 
     CoroBase::CoroBase(CoroBase && rhs) noexcept
@@ -171,12 +186,15 @@ namespace YT
 
     void CoroBase::RunSynchronous()
     {
-        Mutex mutex;
+        BinarySemaphore mutex(0);
         m_Mutex = &mutex;
-        m_Mutex->lock();
 
         ScheduleForward();
-        m_Mutex->lock();
+
+        while (!mutex.try_acquire())
+        {
+            RunMainThreadJobsIfNeeded();
+        }
 
         m_Mutex = nullptr;
     }
@@ -201,24 +219,34 @@ namespace YT
     {
         assert(!m_Complete);
         m_Complete = true;
+        Schedule(m_ReturnType, m_ReturnHandle, false);
+    }
 
-        if (m_IncrementCounters)
+    void CoroBase::FinalSuspend() noexcept
+    {
+        auto mutex = m_Mutex;
+        auto counters = m_IncrementCounters;
+        auto owning_thread = m_OwningThread;
+
+        ScheduleBackward();
+
+        // At this point, the coroutine might actually be deleted, so don't reference any member variables after
+
+        if (mutex)
         {
-            if (m_OwningThread == std::this_thread::get_id())
+            mutex->release(); // unlock
+        }
+
+        if (counters)
+        {
+            if (owning_thread == std::this_thread::get_id())
             {
-                m_IncrementCounters->m_LocalCount++;
+                counters->m_LocalCount++;
             }
             else
             {
-                m_IncrementCounters->m_RemoteCount.fetch_add(1, std::memory_order_relaxed);
+                counters->m_RemoteCount.fetch_add(1, std::memory_order_release);
             }
-        }
-
-        Schedule(m_ReturnType, m_ReturnHandle, false);
-
-        if (m_Mutex)
-        {
-            m_Mutex->unlock();
         }
     }
 
@@ -252,9 +280,13 @@ namespace YT
             {
                 TrySyncResume();
             }
-            else if (thread_context == ThreadContextType::Main || thread_context == ThreadContextType::Job)
+            else if (thread_context == ThreadContextType::Job)
             {
                 g_JobManager->PushJob(*this);
+            }
+            else if (thread_context == ThreadContextType::Main)
+            {
+                g_MainThreadQueue.PushWork([this] { Resume(); });
             }
             else if (thread_context == ThreadContextType::Background)
             {

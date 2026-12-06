@@ -5,7 +5,7 @@ module;
 #include <thread>
 #include <vector>
 
-export module YT:SingleProducerMultiConsumerTests;
+module YT:SingleProducerMultiConsumerTests;
 
 import :SingleProducerMultiConsumer;
 
@@ -15,20 +15,20 @@ namespace YT
     {
     };
 
-    struct LifetimeTracked
+    struct SpmcLifetimeTracked
     {
         static std::atomic<int> destructor_count;
         int value = 0;
 
-        LifetimeTracked() = default;
-        explicit LifetimeTracked(int v) : value(v) {}
+        SpmcLifetimeTracked() = default;
+        explicit SpmcLifetimeTracked(int v) : value(v) {}
 
-        LifetimeTracked(const LifetimeTracked&) = default;
-        LifetimeTracked(LifetimeTracked&&) noexcept = default;
-        LifetimeTracked& operator=(const LifetimeTracked&) = default;
-        LifetimeTracked& operator=(LifetimeTracked&&) noexcept = default;
+        SpmcLifetimeTracked(const SpmcLifetimeTracked&) = default;
+        SpmcLifetimeTracked(SpmcLifetimeTracked&&) noexcept = default;
+        SpmcLifetimeTracked& operator=(const SpmcLifetimeTracked&) = default;
+        SpmcLifetimeTracked& operator=(SpmcLifetimeTracked&&) noexcept = default;
 
-        ~LifetimeTracked()
+        ~SpmcLifetimeTracked()
         {
             destructor_count.fetch_add(1, std::memory_order_relaxed);
         }
@@ -39,7 +39,7 @@ namespace YT
         }
     };
 
-    std::atomic<int> LifetimeTracked::destructor_count = 0;
+    std::atomic<int> SpmcLifetimeTracked::destructor_count = 0;
 
     TEST_F(SingleProducerMultiConsumerTest, EnqueueDequeueOrder)
     {
@@ -100,8 +100,8 @@ namespace YT
 
     TEST_F(SingleProducerMultiConsumerTest, ClearDestroysQueuedObjects)
     {
-        LifetimeTracked::Reset();
-        SingleProducerMultiConsumer<LifetimeTracked, 8> queue;
+        SpmcLifetimeTracked::Reset();
+        SingleProducerMultiConsumer<SpmcLifetimeTracked, 8> queue;
 
         EXPECT_TRUE(queue.Emplace(1));
         EXPECT_TRUE(queue.Emplace(2));
@@ -110,7 +110,7 @@ namespace YT
 
         queue.Clear();
         EXPECT_TRUE(queue.Empty());
-        EXPECT_EQ(LifetimeTracked::destructor_count.load(std::memory_order_relaxed), 3);
+        EXPECT_EQ(SpmcLifetimeTracked::destructor_count.load(std::memory_order_relaxed), 3);
     }
 
     TEST_F(SingleProducerMultiConsumerTest, ProducerMultiConsumerConcurrency)
@@ -143,7 +143,7 @@ namespace YT
 
         for (int i = 0; i < num_consumers; ++i)
         {
-            consumers.emplace_back([&queue, &seen, &consumed_count]()
+            consumers.emplace_back([&queue, &seen, &consumed_count, count]()
             {
                 while (consumed_count.load(std::memory_order_acquire) < count)
                 {
@@ -176,10 +176,4 @@ namespace YT
             EXPECT_EQ(seen[static_cast<std::size_t>(i)].load(std::memory_order_relaxed), 1);
         }
     }
-}
-
-int main(int argc, char **argv)
-{
-    ::testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
 }

@@ -27,6 +27,9 @@ namespace YT
 
     export class JobManager;
 
+    export template <typename PromiseType>
+    struct CoroFinalAwaiter;
+
     export template <typename ReturnType>
     class CoroBundle;
 

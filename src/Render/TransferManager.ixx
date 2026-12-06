@@ -3,6 +3,7 @@ module;
 #include <memory>
 #include <optional>
 #include <thread>
+#include <coroutine>
 
 #define VULKAN_HPP_DISPATCH_LOADER_DYNAMIC 1
 #include <vulkan/vulkan.hpp>
@@ -13,20 +14,13 @@ import :Types;
 import :RenderTypes;
 import :MultiProducerSingleConsumer;
 import :StagingBuffer;
+import :ImageBuffer;
 import :OpaqueBuffer;
 import :ObjectPool;
+import :Coroutine;
 
 namespace YT
 {
-    export struct AsyncCopyInfo
-    {
-        const void * m_SourceData = nullptr;
-        void * m_TargetData = nullptr;
-        std::uint64_t m_CopySize = 0;
-
-        OpaqueBuffer m_Buffer;
-    };
-
     /**
      * Owns upload-queue resources for buffer-to-image (and related) transfers: a CommandPool scoped to the
      * upload queue family. When \p enable_worker_thread is true, starts a worker thread scaffold for future
@@ -44,19 +38,23 @@ namespace YT
 
         ~TransferManager() noexcept;
 
-        void TransferToFullImage(ImageHandle target_image, void * src_data, std::size_t src_data_size);
-        void TransferToPartialImage(ImageHandle target_image, void * src_data, std::size_t src_data_size,
-            int dst_x, int dst_y, int src_width, int src_height);
+        void TransferToFullImage(ImageBuffer & target_image, OpaqueBuffer && buffer) noexcept;
+        void TransferToPartialImage(ImageBuffer & target_image, OpaqueBuffer && buffer,
+            int dst_x, int dst_y, int src_width, int src_height) noexcept;
 
     private:
+
+        [[nodiscard]] static bool CopyMeritsAsyncThread(std::size_t size);
+        [[nodiscard]] static bool TransferMeritsAsyncThread(std::size_t size);
+
         [[nodiscard]] vk::UniqueCommandBuffer AllocatePrimaryUploadCommandBuffer();
 
         [[nodiscard]] vk::Result SubmitToUploadQueue(vk::CommandBuffer command_buffer,
             vk::Fence fence = vk::Fence{});
 
-        void Run() noexcept;
+        [[nodiscard]] BackgroundTask<void> Copy(const OpaqueBuffer & src_buffer, void * dst);
 
-        struct WorkerSync;
+        void Run() noexcept;
 
     private:
 
@@ -72,5 +70,6 @@ namespace YT
 
         Vector<StagingBuffer> m_PendingStagingBuffers;
         ObjectPool<StagingBuffer> m_StagingBufferPool;
+
     };
 }

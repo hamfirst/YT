@@ -2,7 +2,7 @@ module;
 
 #include <gtest/gtest.h>
 
-export module YT:ShelfAllocator2DTests;
+module YT:ShelfAllocator2DTests;
 
 import glm;
 
@@ -86,10 +86,4 @@ namespace YT::Tests
         auto second = alloc.Allocate(1, 1);
         EXPECT_FALSE(second.has_value());
     }
-}
-
-int main(int argc, char **argv)
-{
-    ::testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
 }

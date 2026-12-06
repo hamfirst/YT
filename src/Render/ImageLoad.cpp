@@ -22,7 +22,7 @@ namespace YT
         stbi_image_free(pixels);
     }
 
-    ImageLoadInfo DecodeImage(const Span<const std::byte> & image_file_data) noexcept
+    ImageLoadInfo DecodeImage(Span<const std::byte> image_file_data) noexcept
     {
         int tex_width = 0;
         int tex_height = 0;
@@ -53,12 +53,12 @@ namespace YT
         };
     }
 
-    BackgroundTask<ImageLoadInfo> DecodeImageAsync(const Span<const std::byte> & image_file_data) noexcept
+    BackgroundTask<ImageLoadInfo> DecodeImageAsync(Span<const std::byte> image_file_data) noexcept
     {
         co_return DecodeImage(image_file_data);
     }
 
-    BackgroundTask<ImageLoadInfo> DecodeImageFileAsync(const StringView & file_name) noexcept
+    BackgroundTask<ImageLoadInfo> DecodeImageFileAsync(StringView file_name) noexcept
     {
         MappedFile file = co_await MapFileAsync(file_name);
         co_return DecodeImage(file.GetData());
@@ -77,14 +77,14 @@ namespace YT
         return {};
     }
 
-    MainThreadTask<ImageReference> LoadImageFromMemory(const Span<const std::byte> & image_data) noexcept
+    MainThreadTask<ImageReference> LoadImageFromMemory(Span<const std::byte> image_data) noexcept
     {
         ImageLoadInfo load_info = co_await DecodeImageAsync(image_data);
         co_await CoroEventWait(g_RenderManager->GetImageGenerationReadyEvent());
         co_return CreateImage(load_info);
     }
 
-    MainThreadTask<ImageReference> LoadImageFromFile(const StringView & file_name) noexcept
+    MainThreadTask<ImageReference> LoadImageFromFile(StringView file_name) noexcept
     {
         ImageLoadInfo load_info = co_await DecodeImageFileAsync(file_name);
         co_await CoroEventWait(g_RenderManager->GetImageGenerationReadyEvent());

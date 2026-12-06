@@ -95,7 +95,7 @@ namespace YT
 
     UniquePtr<FileMapper> g_FileMapper;
 
-    export Coro<MappedFile, ThreadContextType::FileMapper> MapFileAsync(const StringView & file_name)
+    export Coro<MappedFile, ThreadContextType::FileMapper> MapFileAsync(StringView file_name)
     {
         co_return MappedFile(file_name);
     }

@@ -71,6 +71,8 @@ namespace YT
 
         void PushJob(CoroBase & coro) noexcept;
 
+        void RunCurrentThreadJobs() noexcept;
+
     private:
 
         /**
@@ -90,11 +92,13 @@ namespace YT
          */
         void JobMain(int thread_id) noexcept;
 
+        static void SpinPause() noexcept;
+
     private:
         static constexpr std::size_t CacheLineSize = 64;//std::hardware_destructive_interference_size;
 
         /// Structure for storing a single job in a thread's queue padded to avoid false sharing
-        struct JobBlock
+        struct alignas(CacheLineSize) JobBlock
         {
             std::atomic<CoroBase *> m_Coroutine = nullptr;
             std::byte m_Pad[CacheLineSize - sizeof(m_Coroutine)];
@@ -103,13 +107,15 @@ namespace YT
         std::atomic_bool m_Quit = false;                    ///< Flag to signal thread termination
         std::atomic_bool m_Running = false;                 ///< Flag indicating if jobs are being processed
 
-        std::counting_semaphore<NumJobThreads> m_RunningSemaphore{0};  ///< Semaphore for thread synchronization
+        std::counting_semaphore<> m_RunningSemaphore{0};  ///< Semaphore for thread synchronization
 
         std::vector<std::thread> m_Threads;                 ///< Worker thread handles
 
         MultiProducerMultiConsumer<CoroBase*, 2048> m_ExternalJobs;
 
         JobBlock m_Blocks[NumJobThreads][NumJobThreads];          ///< Job queues for each thread
+
+        std::atomic_int m_RunningRequestCount = 0;
     };
 
     /// Global JobManager instance

@@ -5,7 +5,7 @@ module;
 #include <random>
 #include <algorithm>
 
-export module YT:BitAllocatorTests;
+module YT:BitAllocatorTests;
 
 import :BitAllocator;
 
@@ -191,10 +191,4 @@ TEST_F(BitAllocatorTest, DeathTest_DoubleRelease)
 
     // Attempt to release it again
     EXPECT_DEATH(allocator.ReleaseBit(bit), "");
-}
-
-int main(int argc, char **argv)
-{
-    ::testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
 }

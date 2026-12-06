@@ -11,7 +11,9 @@ import :ObjectPool;
 
 namespace YT
 {
-    namespace
+    // Named (not anonymous): gtest's TEST_F classes derive from the fixture, and in a module unit
+    // they may not expose a TU-local (anonymous-namespace) base.
+    namespace ObjectPoolTestDetail
     {
         // Test fixture for ObjectPool tests
         class ObjectPoolTest : public ::testing::Test
@@ -63,6 +65,7 @@ namespace YT
         int TestObject::s_ConstructorCount = 0;
         int TestObject::s_DestructorCount = 0;
     }
+    using namespace ObjectPoolTestDetail;
 
     // Basic functionality tests
     TEST_F(ObjectPoolTest, DefaultConstruction)
@@ -347,10 +350,4 @@ namespace YT
             EXPECT_EQ(**ptr2, 24);
         }
     }
-}
-
-int main(int argc, char **argv)
-{
-    ::testing::InitGoogleTest(&argc, argv);
-    return RUN_ALL_TESTS();
 }

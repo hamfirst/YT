@@ -13,6 +13,8 @@ module;
 #include <coroutine>
 #include <new>
 
+#include <xmmintrin.h>
+
 module YT:JobManagerImpl;
 
 import :Types;
@@ -65,13 +67,21 @@ namespace YT
 
     void JobManager::PrepareToRunJobs()
     {
-        m_Running.store(true, std::memory_order_release);
-        m_RunningSemaphore.release(NumJobThreads - 1);
+        if (m_RunningRequestCount.fetch_add(1) == 0)
+        {
+            assert(g_JobThreadID == 0);
+            m_Running.store(true, std::memory_order_release);
+            m_RunningSemaphore.release(NumJobThreads - 1);
+        }
     }
 
     void JobManager::StopRunningJobs()
     {
-        m_Running.store(false, std::memory_order_release);
+        if (m_RunningRequestCount.fetch_sub(1) == 1)
+        {
+            assert(g_JobThreadID == 0);
+            m_Running.store(false, std::memory_order_release);
+        }
     }
 
     void JobManager::PushJob(CoroBase & coro) noexcept
@@ -91,7 +101,7 @@ namespace YT
 
                     JobBlock & block = m_Blocks[g_NextJobID][g_JobThreadID];
 
-                    if (CoroBase * existing_coro = block.m_Coroutine.exchange(&coro, std::memory_order_relaxed))
+                    if (CoroBase * existing_coro = block.m_Coroutine.exchange(&coro, std::memory_order_acq_rel))
                     {
                         existing_coro->Resume();
                     }
@@ -112,6 +122,25 @@ namespace YT
             }
         }
 
+    }
+
+    void JobManager::RunCurrentThreadJobs() noexcept
+    {
+        if (g_JobThreadID >= 0) // Any job thread including the main thread
+        {
+            bool ran = false;
+            while (ProcessJobList(g_JobThreadID))
+            {
+                ran = true;
+            }
+
+            ProcessExternalJobs();
+
+            if (!ran)
+            {
+                SpinPause();
+            }
+        }
     }
 
     bool JobManager::ProcessJobList(int thread_id) noexcept
@@ -141,8 +170,6 @@ namespace YT
         {
             coro->Resume();
         }
-
-        g_MainThreadQueue.TryExecuteWork();
     }
 
     void JobManager::JobMain(int thread_id) noexcept
@@ -163,6 +190,7 @@ namespace YT
             {
                 if (!ProcessJobList(thread_id))
                 {
+                    SpinPause();
                     idle_count++;
 
                     if (idle_count  > 5)
@@ -173,5 +201,10 @@ namespace YT
                 }
             }
         }
+    }
+
+    void JobManager::SpinPause() noexcept
+    {
+        _mm_pause();
     }
 }

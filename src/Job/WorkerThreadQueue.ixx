@@ -23,7 +23,10 @@ namespace YT
     private:
 
         ThreadContextType m_ThreadContextType;
-        std::mutex m_Mutex;
+        // Recursive so the consuming thread can drain the queue again from inside a work item
+        // (e.g. a resumed job that blocks in a nested CoroBundle::WaitForCompletion). Other threads
+        // are still excluded, which keeps the queue single-consumer.
+        std::recursive_mutex m_Mutex;
         MultiProducerSingleConsumer<Function<void()>, 2048> m_Queue;
     };
 }

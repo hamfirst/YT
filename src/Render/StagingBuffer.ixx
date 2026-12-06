@@ -73,6 +73,11 @@ namespace YT
             return m_Size;
         }
 
+        [[nodiscard]] bool CanFitAllocation(std::size_t size) const noexcept
+        {
+            return m_AllocationSize - m_Size >= size;
+        }
+
         [[nodiscard]] bool IsLocked() const noexcept
         {
             return m_IsLocked;

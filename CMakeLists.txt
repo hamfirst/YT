@@ -6,7 +6,16 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_SCAN_FOR_MODULES ON)
 #set(CMAKE_EXPERIMENTAL_CXX_IMPORT_STD "451f2fe2-a8a2-47c3-bc32-94786d8fc91b")
 #set(CMAKE_CXX_MODULE_STD ON)
-set(CMAKE_CXX_FLAGS "-fmodules -Wno-c23-extensions -fsanitize=address") #-Wno-interference-size  -freflection -fexpansion-statements
+# ThreadSanitizer and AddressSanitizer can't be combined; YT_TSAN swaps one for the other.
+# Use a separate build directory for it, e.g. cmake -B build-tsan -DYT_TSAN=ON
+option(YT_TSAN "Build with ThreadSanitizer instead of AddressSanitizer" OFF)
+if(YT_TSAN)
+    set(YT_SANITIZER_FLAGS "-fsanitize=thread")
+else()
+    set(YT_SANITIZER_FLAGS "-fsanitize=address")
+endif()
+
+set(CMAKE_CXX_FLAGS "-fmodules -Wno-c23-extensions ${YT_SANITIZER_FLAGS}") #-Wno-interference-size  -freflection -fexpansion-statements
 set(CMAKE_TOOLCHAIN_FILE "${CMAKE_CURRENT_LIST_DIR}/vcpkg/scripts/buildsystems/vcpkg.cmake")
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
@@ -185,15 +194,25 @@ function(add_yt_executable TARGET_NAME SOURCES)
 
 endfunction()
 
+include(GoogleTest)
+
+# All unit tests build into one executable. The tests are partitions of the YT module (so they can
+# reach non-exported internals), which means they must be compiled in the same target as the module
+# sources; one shared target keeps that to a single extra engine build. gtest_discover_tests registers
+# every TEST as its own CTest entry, run in its own process.
 function(add_yt_test_executable TARGET_NAME SOURCES MODULES)
-    add_yt_executable(${TARGET_NAME} ${SOURCES})
+    add_yt_executable(${TARGET_NAME} "${SOURCES}")
 
     target_link_libraries(${TARGET_NAME} PRIVATE
             GTest::gtest
+            GTest::gtest_main
     )
 
     target_sources(${TARGET_NAME} PUBLIC FILE_SET CXX_MODULES FILES ${MODULES})
-    add_test(${TARGET_NAME}Test ${TARGET_NAME} --gtest_break_on_failure)
+    gtest_discover_tests(${TARGET_NAME}
+            DISCOVERY_MODE PRE_TEST
+            EXTRA_ARGS --gtest_break_on_failure
+    )
 
 endfunction()
 
@@ -221,51 +240,22 @@ foreach(SHADER_PATH ${SHADERS})
     add_dependencies(YTTest ${SHADER_NAME})
 endforeach()
 
-add_yt_test_executable(YTBlockTableUnitTests
-        tests/Empty.cpp tests/BlockTableTests.cpp
+set(YT_TEST_MODULES
+        tests/BitAllocatorTests.cpp
+        tests/BlockTableTests.cpp
+        tests/CoroutineTests.cpp
+        tests/DeferredDeleteTests.cpp
+        tests/DelegateTests.cpp
+        tests/FixedBlockAllocatorTests.cpp
+        tests/JobManagerTests.cpp
+        tests/MultiProducerMultiConsumerTests.cpp
+        tests/MultiProducerSingleConsumerTests.cpp
+        tests/ObjectPoolTests.cpp
+        tests/ShelfAllocator2DTests.cpp
+        tests/SingleProducerMultiConsumerTests.cpp
+        tests/SingleProducerSingleConsumerTests.cpp
 )
 
-add_yt_test_executable(YTJobManagerUnitTests
-        tests/Empty.cpp tests/JobManagerTests.cpp
-)
-
-add_yt_test_executable(YTBitAllocatorUnitTests
-        tests/Empty.cpp tests/BitAllocatorTests.cpp
-)
-
-add_yt_test_executable(YTFixedBlockAllocatorUnitTests
-        tests/Empty.cpp tests/FixedBlockAllocatorTests.cpp
-)
-
-add_yt_test_executable(YTShelfAllocator2DUnitTests
-        tests/Empty.cpp tests/ShelfAllocator2DTests.cpp
-)
-
-add_yt_test_executable(YTDelegateUnitTests
-        tests/Empty.cpp tests/DelegateTests.cpp
-)
-
-add_yt_test_executable(YTDeferredDeleteUnitTests
-        tests/Empty.cpp tests/DeferredDeleteTests.cpp
-)
-
-add_yt_test_executable(YTObjectPoolUnitTests
-        tests/Empty.cpp tests/ObjectPoolTests.cpp
-)
-
-add_yt_test_executable(YTSingleProducerSingleConsumerUnitTests
-        tests/Empty.cpp tests/SingleProducerSingleConsumerTests.cpp
-)
-
-add_yt_test_executable(YTSingleProducerMultiConsumerUnitTests
-        tests/Empty.cpp tests/SingleProducerMultiConsumerTests.cpp
-)
-
-add_yt_test_executable(YTMultiProducerMultiConsumerUnitTests
-        tests/Empty.cpp tests/MultiProducerMultiConsumerTests.cpp
-)
-
-add_yt_test_executable(YTMultiProducerSingleConsumerUnitTests
-        tests/Empty.cpp tests/MultiProducerSingleConsumerTests.cpp
-)
-target_link_libraries(YTMultiProducerSingleConsumerUnitTests PRIVATE GTest::gtest_main)
+# Run everything:            ctest --test-dir <build>
+# Skip the job stress tests: ctest --test-dir <build> -E Stress
+add_yt_test_executable(YTUnitTests tests/Empty.cpp "${YT_TEST_MODULES}")
