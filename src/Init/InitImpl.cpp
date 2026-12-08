@@ -1,9 +1,6 @@
-module;
-
-#include <memory>
-#include <chrono>
-
 module YT:InitImpl;
+
+import std;
 
 import :Types;
 import :Init;
@@ -16,7 +13,9 @@ import :BackgroundTaskManager;
 import :FileMapper;
 import :FontManager;
 import :DeferredFontLoad;
+import :DeferredFontLoadInternal;
 import :DeferredImageLoad;
+import :DeferredImageLoadInternal;
 
 namespace YT
 {
@@ -46,7 +45,7 @@ namespace YT
             return false;
         }
 
-        DeferredImageLoad::Start();
+        DeferredImageLoadInternal::Start();
 
         if (!FontManager::CreateFontManager())
         {
@@ -54,7 +53,7 @@ namespace YT
             return false;
         }
 
-        DeferredFontLoad::Start();
+        DeferredFontLoadInternal::Start();
 
         if (!WindowManager::CreateWindowManager(init_info))
         {

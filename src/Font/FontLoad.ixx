@@ -1,9 +1,6 @@
-module;
-
-#include <cstddef>
-#include <cstdint>
-
 export module YT:FontLoad;
+
+import std;
 
 import :Types;
 import :FontReference;

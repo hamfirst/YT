@@ -4,8 +4,6 @@ set(CMAKE_CXX_STANDARD 26)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_SCAN_FOR_MODULES ON)
-#set(CMAKE_EXPERIMENTAL_CXX_IMPORT_STD "451f2fe2-a8a2-47c3-bc32-94786d8fc91b")
-#set(CMAKE_CXX_MODULE_STD ON)
 # ThreadSanitizer and AddressSanitizer can't be combined; YT_TSAN swaps one for the other.
 # Use a separate build directory for it, e.g. cmake -B build-tsan -DYT_TSAN=ON
 option(YT_TSAN "Build with ThreadSanitizer instead of AddressSanitizer" OFF)
@@ -15,7 +13,13 @@ else()
     set(YT_SANITIZER_FLAGS "-fsanitize=address")
 endif()
 
-set(CMAKE_CXX_FLAGS "-fmodules -Wno-c23-extensions ${YT_SANITIZER_FLAGS}") #-Wno-interference-size  -freflection -fexpansion-statements
+# No -fmodules here: CMake adds the module flags itself, and passing it manually breaks
+# CMake's `import std` detection ("Only `libstdc++` is supported").
+set(CMAKE_CXX_FLAGS "-Wno-c23-extensions ${YT_SANITIZER_FLAGS}")
+
+# C++26 contracts: checked (enforce) in Debug, skipped in optimized builds, matching how assert()
+# behaved under NDEBUG.
+add_compile_options($<$<CONFIG:Release,RelWithDebInfo,MinSizeRel>:-fcontract-evaluation-semantic=ignore>) #-Wno-interference-size  -freflection -fexpansion-statements
 set(CMAKE_TOOLCHAIN_FILE "${CMAKE_CURRENT_LIST_DIR}/vcpkg/scripts/buildsystems/vcpkg.cmake")
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
@@ -40,6 +44,28 @@ find_package(Microsoft.GSL CONFIG REQUIRED)
 find_path(PLF_HIVE_INCLUDE_DIRS "plf_hive.h")
 find_package(glm CONFIG REQUIRED)
 find_package(Stb REQUIRED)
+
+# Vulkan-Hpp ships a C++ named module (`vulkan`), compiled into each target once instead of every
+# file re-parsing vulkan.hpp.
+#
+# VMA-Hpp also ships one (vk_mem_alloc.cppm), but it doesn't work with GCC 16: its vk::FlagTraits
+# specializations (needed for `|` on vma flag bits) aren't reachable to importers. This is a GCC bug:
+# https://gcc.gnu.org/bugzilla/show_bug.cgi?id=129364. So VMA-Hpp stays a textual header, in
+# VMA_HPP_CXX_MODULE mode, where it does `import vulkan;` instead of including vulkan.hpp. Its
+# implementation is compiled once in src/External/vma/VMA.cpp.
+find_path(YT_VULKAN_MODULE_INCLUDE_DIR NAMES vulkan/vulkan.cppm REQUIRED)
+set(YT_VENDOR_MODULE_SOURCES
+        ${YT_VULKAN_MODULE_INCLUDE_DIR}/vulkan/vulkan.cppm
+        ${YT_VULKAN_MODULE_INCLUDE_DIR}/vulkan/vulkan_video.cppm
+)
+
+# Configuration for the Vulkan module and VMA-Hpp. These must be target-wide: the modules are compiled
+# separately, so a #define in a source file never reaches them.
+set(YT_VULKAN_COMPILE_DEFINITIONS
+        VULKAN_HPP_DISPATCH_LOADER_DYNAMIC=1
+        VULKAN_HPP_CXX_MODULE_EXPERIMENTAL_WARNING=1   # silences the "module is experimental" warning
+        VMA_HPP_CXX_MODULE=1                           # vk_mem_alloc.hpp imports `vulkan`
+)
 
 find_package(ECM CONFIG REQUIRED NO_MODULE)
 list(INSERT CMAKE_MODULE_PATH 0 ${ECM_MODULE_PATH})
@@ -99,6 +125,7 @@ set(YT_MODULE_SOURCES
         src/Render/DeferredDelete.ixx
         src/Render/DeferredImageLoad.ixx
         src/Render/DeferredImageLoadImpl.cpp
+        src/Render/DeferredImageLoadInternal.ixx
         src/Render/ImageLoad.ixx
         src/Render/ImageLoad.cpp
         src/Render/Drawer.ixx
@@ -129,6 +156,7 @@ set(YT_MODULE_SOURCES
         src/Font/FontLoad.cpp
         src/Font/DeferredFontLoad.ixx
         src/Font/DeferredFontLoadImpl.cpp
+        src/Font/DeferredFontLoadInternal.ixx
 
         src/Widget/Widget.ixx
         src/Widget/WidgetRegistry.ixx
@@ -172,6 +200,10 @@ function(add_yt_executable TARGET_NAME SOURCES)
 
     add_executable(${TARGET_NAME} ${SOURCES} ${YT_CPP_SOURCES})
     target_sources(${TARGET_NAME} PUBLIC FILE_SET CXX_MODULES FILES ${YT_MODULE_SOURCES} ${YT_EXTERNAL_MODULE_SOURCES})
+    target_sources(${TARGET_NAME} PUBLIC FILE_SET yt_vendor_modules TYPE CXX_MODULES
+            BASE_DIRS ${YT_VULKAN_MODULE_INCLUDE_DIR}
+            FILES ${YT_VENDOR_MODULE_SOURCES})
+    target_compile_definitions(${TARGET_NAME} PRIVATE ${YT_VULKAN_COMPILE_DEFINITIONS})
 
     ecm_add_wayland_client_protocol(${TARGET_NAME}
             PROTOCOL ${WaylandProtocols_DATADIR}/stable/xdg-shell/xdg-shell.xml
@@ -187,6 +219,9 @@ function(add_yt_executable TARGET_NAME SOURCES)
 
     target_link_libraries(${TARGET_NAME} PRIVATE
             ${YT_LINK_LIBRARIES}
+            # Default C++26 contract-violation handler (static archive; an application-defined
+            # handle_contract_violation still takes precedence).
+            $<$<CXX_COMPILER_ID:GNU>:stdc++exp>
     )
 
     get_target_property(MY_SOURCES ${TARGET_NAME} SOURCES)
@@ -243,10 +278,12 @@ endforeach()
 set(YT_TEST_MODULES
         tests/BitAllocatorTests.cpp
         tests/BlockTableTests.cpp
+        tests/BufferTests.cpp
         tests/CoroutineTests.cpp
         tests/DeferredDeleteTests.cpp
         tests/DelegateTests.cpp
         tests/FixedBlockAllocatorTests.cpp
+        tests/FontTests.cpp
         tests/JobManagerTests.cpp
         tests/MultiProducerMultiConsumerTests.cpp
         tests/MultiProducerSingleConsumerTests.cpp
@@ -254,6 +291,8 @@ set(YT_TEST_MODULES
         tests/ShelfAllocator2DTests.cpp
         tests/SingleProducerMultiConsumerTests.cpp
         tests/SingleProducerSingleConsumerTests.cpp
+        tests/WidgetTests.cpp
+        tests/WorkerTests.cpp
 )
 
 # Run everything:            ctest --test-dir <build>

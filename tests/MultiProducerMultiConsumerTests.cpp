@@ -2,6 +2,7 @@ module;
 
 #include <gtest/gtest.h>
 #include <atomic>
+#include <semaphore>
 #include <thread>
 #include <vector>
 
@@ -197,5 +198,71 @@ namespace YT
         {
             EXPECT_EQ(seen[static_cast<std::size_t>(i)].load(std::memory_order_relaxed), 1);
         }
+    }
+
+    // Models how FileMapper uses this queue: a producer enqueues and then releases one semaphore
+    // permit; a consumer that acquires a permit retries TryDequeue until it succeeds (TryDequeue may
+    // fail briefly while an earlier slot is claimed but not yet published). Every item must arrive
+    // exactly once, and items from one producer must arrive in the order that producer pushed them.
+    TEST_F(MultiProducerMultiConsumerTest, PermitPerItemConsumersGetEveryItemOnce)
+    {
+        constexpr int Producers = 4;
+        constexpr int Consumers = 8;
+        constexpr int PerProducer = 20000;
+        constexpr int Total = Producers * PerProducer;
+
+        MultiProducerMultiConsumer<int, 1024> queue;
+        std::counting_semaphore<> permits(0);
+        std::vector<std::atomic<int>> seen(Total);
+        std::atomic<int> out_of_order = 0;
+
+        std::vector<std::thread> consumers;
+        for (int c = 0; c < Consumers; ++c)
+        {
+            consumers.emplace_back([&]
+            {
+                std::vector<int> last_seen(Producers, -1);
+                while (true)
+                {
+                    permits.acquire();
+                    int value = 0;
+                    while (!queue.TryDequeue(value)) { std::this_thread::yield(); }
+                    if (value < 0) { return; }   // shutdown marker
+
+                    seen[value].fetch_add(1);
+                    const int producer = value / PerProducer;
+                    const int index = value % PerProducer;
+                    if (index <= last_seen[producer]) { out_of_order.fetch_add(1); }
+                    last_seen[producer] = index;
+                }
+            });
+        }
+
+        std::vector<std::thread> producers;
+        for (int p = 0; p < Producers; ++p)
+        {
+            producers.emplace_back([&, p]
+            {
+                for (int i = 0; i < PerProducer; ++i)
+                {
+                    while (!queue.TryEnqueue(p * PerProducer + i)) { std::this_thread::yield(); }
+                    permits.release();
+                }
+            });
+        }
+        for (std::thread & t : producers) { t.join(); }
+
+        for (int c = 0; c < Consumers; ++c)
+        {
+            while (!queue.TryEnqueue(-1)) { std::this_thread::yield(); }
+            permits.release();
+        }
+        for (std::thread & t : consumers) { t.join(); }
+
+        for (int i = 0; i < Total; ++i)
+        {
+            ASSERT_EQ(seen[i].load(), 1) << "item " << i;
+        }
+        EXPECT_EQ(out_of_order.load(), 0) << "a consumer saw one producer's items out of order";
     }
 }

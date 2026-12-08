@@ -1,18 +1,11 @@
 module;
 
-#include <cstddef>
-#include <cstdint>
-#include <cstring>
-#include <utility>
-#include <span>
-#include <type_traits>
-#include <stdexcept>
-
-#define VULKAN_HPP_DISPATCH_LOADER_DYNAMIC 1
-#include <vulkan/vulkan.hpp>
-#include <vulkan-memory-allocator-hpp/vk_mem_alloc.hpp>
+#include <vulkan-memory-allocator-hpp/vk_mem_alloc.hpp>   // textual: see CMakeLists.txt (VMA_HPP_CXX_MODULE)
 
 module YT:StagingBuffer;
+
+import std;
+import vulkan;
 
 import :Types;
 
@@ -46,7 +39,7 @@ namespace YT
         {
             auto buffer_data = Lock();
 
-            memcpy(buffer_data.data(), data.data(), data.size());
+            std::memcpy(buffer_data.data(), data.data(), data.size());
             m_Size = data.size();
 
             Unlock();
@@ -133,7 +126,7 @@ namespace YT
             region.imageSubresource.baseArrayLayer = 0;
             region.imageSubresource.layerCount = 1;
 
-            region.imageOffset = vk::Offset3D{ static_cast<int32_t>(x), static_cast<int32_t>(y), 0 };
+            region.imageOffset = vk::Offset3D{ static_cast<std::int32_t>(x), static_cast<std::int32_t>(y), 0 };
             region.imageExtent = vk::Extent3D{ width, height, 1 };
             return region;
         }
@@ -150,7 +143,7 @@ namespace YT
                 Lock();
             }
 
-            memcpy(&m_LockedPtr[m_Size], data.data(), data.size());
+            std::memcpy(&m_LockedPtr[m_Size], data.data(), data.size());
             m_Size += data.size();
             return true;
         }
@@ -174,7 +167,7 @@ namespace YT
 
         Span<std::byte> Lock()
         {
-            assert(!m_IsLocked);
+            contract_assert(!m_IsLocked);
 
             auto * ptr = static_cast<std::byte *>(m_Allocator->mapMemory(m_Allocation.get()));
             m_LockedPtr = ptr;
@@ -190,7 +183,7 @@ namespace YT
 
         void Unlock()
         {
-            assert(m_IsLocked);
+            contract_assert(m_IsLocked);
             m_Allocator->unmapMemory(m_Allocation.get());
             m_IsLocked = false;
             m_LockedPtr = nullptr;

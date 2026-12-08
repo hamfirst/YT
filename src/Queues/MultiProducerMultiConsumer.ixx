@@ -1,15 +1,6 @@
-module;
-
-//import_std
-
-#include <array>
-#include <atomic>
-#include <cstddef>
-#include <new>
-#include <type_traits>
-#include <utility>
-
 export module YT:MultiProducerMultiConsumer;
+
+import std;
 
 namespace YT
 {
@@ -58,9 +49,16 @@ namespace YT
                 Slot & slot = m_Slots[position % Capacity];
                 const std::size_t sequence = slot.m_Sequence.load(std::memory_order_acquire);
 
-                if (sequence != position)
+                std::intptr_t diff = static_cast<std::intptr_t>(sequence) - static_cast<std::intptr_t>(position);
+                if (diff < 0)
                 {
                     return false;
+                }
+
+                if (diff > 0)
+                {
+                    position = m_EnqueuePos.load(std::memory_order_relaxed);
+                    continue;
                 }
 
                 if (m_EnqueuePos.compare_exchange_weak(position, position + 1, std::memory_order_acq_rel))
@@ -84,9 +82,16 @@ namespace YT
                 Slot & slot = m_Slots[position % Capacity];
                 const std::size_t sequence = slot.m_Sequence.load(std::memory_order_acquire);
 
-                if (sequence != position + 1)
+                std::intptr_t diff = static_cast<std::intptr_t>(sequence) - static_cast<std::intptr_t>(position + 1);
+                if (diff < 0)
                 {
                     return false;
+                }
+
+                if (diff > 0)
+                {
+                    position = m_DequeuePos.load(std::memory_order_relaxed);
+                    continue;
                 }
 
                 if (m_DequeuePos.compare_exchange_weak(position, position + 1, std::memory_order_acq_rel))

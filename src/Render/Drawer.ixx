@@ -1,16 +1,11 @@
 module;
 
-#include <cstddef>
-#include <cstdint>
-#include <optional>
-#include <vector>
-
-#define VULKAN_HPP_DISPATCH_LOADER_DYNAMIC 1
-#include <vulkan/vulkan.hpp>
-
 import glm;
 
 export module YT:Drawer;
+
+import std;
+import vulkan;
 
 import :Types;
 import :RenderTypes;

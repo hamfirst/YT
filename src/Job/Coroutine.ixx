@@ -1,20 +1,6 @@
-module;
-
-#include <cstddef>
-#include <cstdint>
-#include <cassert>
-#include <atomic>
-#include <thread>
-#include <array>
-#include <coroutine>
-#include <concepts>
-#include <memory>
-#include <mutex>
-#include <new>
-#include <type_traits>
-#include <utility>
-
 export module YT:Coroutine;
+
+import std;
 
 import :Types;
 import :JobTypes;
@@ -307,7 +293,7 @@ namespace YT
 
         ~CoroBundle()
         {
-            assert(m_OwnedJobs.size() == 0 || m_Completed == true);
+            contract_assert(m_OwnedJobs.size() == 0 || m_Completed == true);
         }
 
         void Reserve(std::size_t count)
@@ -334,7 +320,7 @@ namespace YT
             }
 
             // We have to pre-reserve the entire array so we have stable pointers
-            assert(m_OwnedJobs.size() < m_OwnedJobs.capacity());
+            contract_assert(m_OwnedJobs.size() < m_OwnedJobs.capacity());
 
             m_Target++;
             CoroBase & list_coro = m_OwnedJobs.emplace_back(std::forward<CoroBase>(coro));
@@ -348,7 +334,7 @@ namespace YT
          */
         void WaitForCompletion() noexcept
         {
-            assert(m_Completed == false);
+            contract_assert(m_Completed == false);
 
             if (m_OwnedJobs.empty())
             {

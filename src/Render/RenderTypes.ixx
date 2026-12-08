@@ -1,18 +1,11 @@
 module;
 
-#include <cstddef>
-#include <cstdint>
-#include <vector>
-#include <string>
-#include <optional>
-#include <type_traits>
-
-#define VULKAN_HPP_DISPATCH_LOADER_DYNAMIC 1
-#include <vulkan/vulkan.hpp>
-
 import glm;
 
 export module YT:RenderTypes;
+
+import std;
+import vulkan;
 
 import :Types;
 import :BlockTable;

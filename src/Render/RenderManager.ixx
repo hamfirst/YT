@@ -1,27 +1,11 @@
 module;
 
-//import_std
-#include <cstddef>
-#include <cstdint>
-#include <span>
-#include <array>
-#include <variant>
-#include <atomic>
-#include <queue>
-#include <memory>
-#include <optional>
-#include <functional>
-#include <unordered_map>
-#include <chrono>
-#include <any>
-#include <mutex>
-#include <type_traits>
-
-#define VULKAN_HPP_DISPATCH_LOADER_DYNAMIC 1
-#include <vulkan/vulkan.hpp>
-#include <vulkan-memory-allocator-hpp/vk_mem_alloc.hpp>
+#include <vulkan-memory-allocator-hpp/vk_mem_alloc.hpp>   // textual: see CMakeLists.txt (VMA_HPP_CXX_MODULE)
 
 module YT:RenderManager;
+
+import std;
+import vulkan;
 
 import :Types;
 import :RenderTypes;
@@ -38,7 +22,6 @@ import :DeferredDelete;
 import :Delegate;
 import :CoroEvent;
 import :TransferManager;
-
 
 namespace YT
 {
@@ -236,8 +219,8 @@ namespace YT
         {
             ImageHandle m_ImageHandle;
             vk::Image m_Image = nullptr;
-            uint32_t m_Width = 0;
-            uint32_t m_Height = 0;
+            std::uint32_t m_Width = 0;
+            std::uint32_t m_Height = 0;
         };
 
         Vector<vk::ImageMemoryBarrier2> m_ImagePreTransferMemoryBarriers;
@@ -271,8 +254,6 @@ namespace YT
 
         std::queue<DeferredDeleteInfo> m_DeferredDeleteInfos;
     };
-
-
 
     UniquePtr<RenderManager> g_RenderManager;
 

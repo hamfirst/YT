@@ -1,19 +1,4 @@
-//import_std
-
-#include <cstddef>
-#include <cstdint>
-#include <cstdio>
-#include <array>
-#include <string>
-#include <format>
-#include <memory>
-#include <vector>
-#include <coroutine>
-#include <atomic>
-#include <mutex>
-#include <type_traits>
-#include <utility>
-
+import std;
 import glm;
 
 import YT;
@@ -54,7 +39,7 @@ int main()
     if (!Init(init_info))
     {
         FatalPrint("YT::Init failed");
-        return ENODEV;
+        return static_cast<int>(std::errc::no_such_device);   // ENODEV
     }
 
     Vector<WindowRef> windows;

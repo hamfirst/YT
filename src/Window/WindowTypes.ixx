@@ -1,9 +1,6 @@
-module;
-
-//import_std
-#include <cstdint>
-
 export module YT:WindowTypes;
+
+import std;
 
 namespace YT
 {

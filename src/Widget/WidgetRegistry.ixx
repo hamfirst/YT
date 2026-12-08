@@ -1,8 +1,6 @@
-module;
-
-#include <vector>
-
 module YT:WidgetRegistry;
+
+import std;
 
 import :Types;
 import :Widget;

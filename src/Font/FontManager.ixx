@@ -1,14 +1,13 @@
 module;
 
-#include <cstddef>
-#include <cstdint>
-
 #include <ft2build.h>
 #include FT_FREETYPE_H
 
 #include <hb.h>
 
 export module YT:FontManager;
+
+import std;
 
 import :Types;
 import :FontTypes;

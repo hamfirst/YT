@@ -1,10 +1,6 @@
-module;
-
-//import_std
-#include <utility>
-#include <memory>
-
 module YT:WindowImpl;
+
+import std;
 
 import :Types;
 import :WindowTypes;
@@ -82,6 +78,5 @@ namespace YT
     {
         g_WindowManager->CloseWindow(m_WindowHandle);
     }
-
 
 }

@@ -1,15 +1,8 @@
 
-module;
-
-#define VULKAN_HPP_DISPATCH_LOADER_DYNAMIC 1
-#include <vulkan/vulkan.hpp>
-
-#include <array>
-#include <condition_variable>
-#include <mutex>
-#include <coroutine>
-
 module YT:TransferManagerImpl;
+
+import std;
+import vulkan;
 
 import :RenderTypes;
 import :OpaqueBuffer;
@@ -69,7 +62,6 @@ namespace YT
         while (m_Running)
         {
             m_ThreadSemaphore.acquire();
-
 
         }
     }

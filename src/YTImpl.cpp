@@ -1,13 +1,6 @@
-module;
-
-//import_std
-
-#include <cstdint>
-#include <cstddef>
-#include <memory>
-#include <chrono>
-
 module YT:Impl;
+
+import std;
 
 import :Init;
 import :RenderManager;

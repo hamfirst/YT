@@ -1,11 +1,6 @@
-module;
-
-#include <cassert>
-#include <coroutine>
-#include <mutex>
-#include <new>
-
 export module YT:CoroEvent;
+
+import std;
 
 import :Types;
 import :Coroutine;
@@ -25,7 +20,7 @@ namespace YT
         ~CoroEvent()
         {
             const std::scoped_lock lock(m_Mutex);
-            assert(m_Waiters.empty() && "CoroEvent destroyed with pending waiters");
+            contract_assert(m_Waiters.empty() && "CoroEvent destroyed with pending waiters");
         }
 
         [[nodiscard]] bool IsTriggered() const noexcept
@@ -94,7 +89,7 @@ namespace YT
         template <typename PromiseType>
         [[nodiscard]] bool await_suspend(std::coroutine_handle<PromiseType> continuation) noexcept
         {
-            assert(continuation.promise().m_Coro != nullptr);
+            contract_assert(continuation.promise().m_Coro != nullptr);
             return m_Event->TryEnqueueWaiter(&continuation.promise().m_Coro);
         }
 

@@ -1,11 +1,7 @@
 
-module;
-
-#include <cstddef>
-#include <cstdint>
-#include <limits>
-
 module YT:FontReferenceImpl;
+
+import std;
 
 import :Types;
 import :FontTypes;

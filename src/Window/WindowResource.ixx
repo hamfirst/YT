@@ -1,19 +1,12 @@
 module;
 
-//import_std
-#include <cstddef>
-#include <cstdint>
-#include <vector>
-#include <optional>
-#include <functional>
-
 #include <wayland-client.h>
 #include <wayland-xdg-shell-client-protocol.h>
 
-#define VULKAN_HPP_DISPATCH_LOADER_DYNAMIC 1
-#include <vulkan/vulkan.hpp>
-
 module YT:WindowResource;
+
+import std;
+import vulkan;
 
 import :Types;
 import :Widget;

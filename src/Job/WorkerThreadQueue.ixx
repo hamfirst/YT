@@ -1,9 +1,7 @@
 
-module;
-
-#include <mutex>
-
 export module YT:WorkerThreadQueue;
+
+import std;
 
 import :Types;
 import :JobTypes;

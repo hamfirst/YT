@@ -1,10 +1,6 @@
-module;
-
-#include <new>
-#include <utility>
-#include <coroutine>
-
 module YT:DeferredImageLoadInternal;
+
+import std;
 
 import :DeferredImageLoad;
 

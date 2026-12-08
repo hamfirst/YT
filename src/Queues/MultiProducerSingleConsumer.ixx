@@ -1,15 +1,6 @@
-module;
-
-//import_std
-
-#include <array>
-#include <atomic>
-#include <cstddef>
-#include <new>
-#include <type_traits>
-#include <utility>
-
 export module YT:MultiProducerSingleConsumer;
+
+import std;
 
 namespace YT
 {

@@ -4,6 +4,7 @@ module;
 #include <atomic>
 #include <thread>
 #include <vector>
+#include <algorithm>
 
 module YT:WidgetTests;
 
@@ -36,8 +37,34 @@ protected:
     void SetUp() override { LifetimeWidget::s_Destroyed = 0; }
 };
 
-// Note: WidgetRef::operator* returns OptionalPtr<T>* (T**) but returns m_Widget (T*), so it does not
-// compile when instantiated. These tests use operator-> and operator bool only.
+TEST_F(WidgetTest, DereferenceReturnsWidgetPointer)
+{
+    WidgetRef<LifetimeWidget> ref = MakeWidget<LifetimeWidget>(4);
+    LifetimeWidget * widget = *ref;
+    ASSERT_NE(widget, nullptr);
+    EXPECT_EQ(widget->m_Value, 4);
+
+    const WidgetRef<LifetimeWidget> & const_ref = ref;
+    const LifetimeWidget * const_widget = *const_ref;
+    EXPECT_EQ(const_widget, widget);
+
+    WidgetRef<LifetimeWidget> empty;
+    EXPECT_EQ(*empty, nullptr);
+}
+
+TEST_F(WidgetTest, VisitAllWidgetsSeesExactlyLiveWidgets)
+{
+    WidgetRef<LifetimeWidget> a = MakeWidget<LifetimeWidget>(1);
+    WidgetRef<LifetimeWidget> b = MakeWidget<LifetimeWidget>(2);
+    WidgetRef<LifetimeWidget> c = MakeWidget<LifetimeWidget>(3);
+    b.Reset();
+
+    std::vector<int> seen;
+    LifetimeWidget::VisitAllWidgets([&](LifetimeWidget * widget) { seen.push_back(widget->m_Value); });
+    std::ranges::sort(seen);
+    EXPECT_EQ(seen, (std::vector<int>{1, 3}));
+    EXPECT_EQ(LifetimeWidget::s_Destroyed.load(), 1) << "visiting must not change any widget's lifetime";
+}
 
 TEST_F(WidgetTest, LastRefDeletesWidget)
 {

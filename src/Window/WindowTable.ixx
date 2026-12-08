@@ -1,14 +1,6 @@
-module;
-
-//import_std
-#include <cstdint>
-#include <random>
-#include <optional>
-#include <vector>
-#include <functional>
-#include <stdexcept>
-
 module YT:WindowTable;
+
+import std;
 
 import :Types;
 import :WindowTypes;

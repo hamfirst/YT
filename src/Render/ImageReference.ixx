@@ -1,14 +1,11 @@
 module;
 
-#include <cstddef>
-#include <cstdint>
-#include <limits>
-
-#define VULKAN_HPP_DISPATCH_LOADER_DYNAMIC 1
-#include <vulkan/vulkan.hpp>
-#include <vulkan-memory-allocator-hpp/vk_mem_alloc.hpp>
+#include <vulkan-memory-allocator-hpp/vk_mem_alloc.hpp>   // textual: see CMakeLists.txt (VMA_HPP_CXX_MODULE)
 
 export module YT:ImageReference;
+
+import std;
+import vulkan;
 
 import :Types;
 import :RenderTypes;

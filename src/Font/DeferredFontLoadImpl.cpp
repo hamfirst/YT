@@ -1,14 +1,7 @@
 
-module;
-
-#include <cstddef>
-#include <cstdint>
-#include <memory>
-#include <new>
-#include <utility>
-#include <coroutine>
-
 module YT:DeferredFontLoadImpl;
+
+import std;
 
 import :Types;
 import :FontLoad;
@@ -23,6 +16,9 @@ namespace YT
     DeferredFontLoad::DeferredFontLoad(const Span<const std::byte> & font_data) noexcept
         : m_FontData(font_data)
     {
+        contract_assert(g_DeferredFontLoadState == DeferredFontLoadState::PreStartup &&
+            "DeferredFontLoad must be a global; Deferred loads have already been started so this font will not be loaded");
+
         m_Next = g_DeferredFontLoadHead;
         g_DeferredFontLoadHead = this;
     }
@@ -30,8 +26,27 @@ namespace YT
     DeferredFontLoad::DeferredFontLoad(const StringView & file_name) noexcept
         : m_FileName(file_name)
     {
+        contract_assert(g_DeferredFontLoadState == DeferredFontLoadState::PreStartup &&
+            "DeferredFontLoad must be a global; Deferred loads have already been started so this font will not be loaded");
+
         m_Next = g_DeferredFontLoadHead;
         g_DeferredFontLoadHead = this;
+    }
+
+    DeferredFontLoad::~DeferredFontLoad()
+    {
+        DeferredFontLoad * ptr = g_DeferredFontLoadHead;
+        DeferredFontLoad ** prev = &g_DeferredFontLoadHead;
+        while (ptr != this && ptr)
+        {
+            prev = &ptr->m_Next;
+            ptr = ptr->m_Next;
+        }
+
+        if (ptr)
+        {
+            *prev = ptr->m_Next;
+        }
     }
 
     DeferredFontLoad::operator const FontReference & () const noexcept
@@ -51,6 +66,9 @@ namespace YT
 
     void DeferredFontLoad::Start() noexcept
     {
+        contract_assert(g_DeferredFontLoadState == DeferredFontLoadState::PreStartup);
+        g_DeferredFontLoadState = DeferredFontLoadState::Started;
+
         if (g_DeferredFontLoadHead == nullptr)
         {
             return;
@@ -80,6 +98,9 @@ namespace YT
 
     void DeferredFontLoad::Finalize() noexcept
     {
+        contract_assert(g_DeferredFontLoadState == DeferredFontLoadState::Started);
+        g_DeferredFontLoadState = DeferredFontLoadState::Finalized;
+
         for (UniquePtr<CoroBundle<void>> & bundle : g_DeferredFontLoadBundles)
         {
             bundle->WaitForCompletion();

@@ -1,12 +1,7 @@
 
-module;
-
-#include <cstddef>
-#include <cstdint>
-#include <atomic>
-#include <array>
-
 export module YT:JobTypes;
+
+import std;
 
 import :Types;
 
@@ -32,7 +27,6 @@ namespace YT
 
     export template <typename ReturnType>
     class CoroBundle;
-
 
     static constexpr std::size_t CacheLineSize = 64;
 

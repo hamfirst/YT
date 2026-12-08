@@ -1,12 +1,7 @@
 
-module;
-
-#include <array>
-#include <atomic>
-#include <thread>
-#include <semaphore>
-
 export module YT:BackgroundTaskManager;
+
+import std;
 
 import :Types;
 import :MultiProducerMultiConsumer;

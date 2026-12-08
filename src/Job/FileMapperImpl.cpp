@@ -1,13 +1,6 @@
 
 module;
 
-#include <cstddef>
-#include <cstdint>
-#include <thread>
-#include <semaphore>
-#include <functional>
-#include <new>
-
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -15,6 +8,8 @@ module;
 #include <sys/mman.h>
 
 module YT:FileMapperImpl;
+
+import std;
 
 import :Types;
 import :FileMapper;
@@ -28,7 +23,8 @@ namespace YT
     MappedFile::MappedFile(const StringView & file_name) noexcept
     {
         // 1. Open the file
-        int fd = open(file_name.data(), O_RDONLY);
+        String file_name_copy(file_name);
+        int fd = open(file_name_copy.data(), O_RDONLY);
         if (fd == -1)
         {
             return;
@@ -66,6 +62,11 @@ namespace YT
 
     MappedFile & MappedFile::operator=(MappedFile && rhs) noexcept
     {
+        if (&rhs == this)
+        {
+            return *this;
+        }
+
         if (m_Data != nullptr)
         {
             munmap(m_Data, m_Size);
@@ -210,19 +211,28 @@ namespace YT
              m_Semaphore.acquire();
 
              InputData input_data;
-             if (m_InputQueue.TryDequeue(input_data))
+             while (!m_InputQueue.TryDequeue(input_data))
              {
-                 if (input_data.m_Coro)
+                 if (!m_Running)
                  {
-                     input_data.m_Coro->Resume();
-                 }
-                 else
-                 {
-                     input_data.m_Callback(MappedFile{ input_data.m_FileName });
+                     return;
                  }
 
-                 ++m_Responses;
+                 // Make sure we get 1:1 inputs to semaphore tokens, since TryDequeue can return false when
+                 // there's data in the queue but no data in the next slot in the queue (yet)
+                 std::this_thread::yield();
              }
+
+             if (input_data.m_Coro)
+             {
+                 input_data.m_Coro->Resume();
+             }
+             else
+             {
+                 input_data.m_Callback(MappedFile{ input_data.m_FileName });
+             }
+
+             ++m_Responses;
         }
     }
 }

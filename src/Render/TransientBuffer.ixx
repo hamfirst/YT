@@ -1,19 +1,11 @@
 module;
 
-//import_std
-#include <cstddef>
-#include <cstdint>
-#include <cstdlib>
-#include <utility>
-#include <limits>
-#include <atomic>
-#include <format>
-
-#define VULKAN_HPP_DISPATCH_LOADER_DYNAMIC 1
-#include <vulkan/vulkan.hpp>
-#include <vulkan-memory-allocator-hpp/vk_mem_alloc.hpp>
+#include <vulkan-memory-allocator-hpp/vk_mem_alloc.hpp>   // textual: see CMakeLists.txt (VMA_HPP_CXX_MODULE)
 
 module YT:TransientBuffer;
+
+import std;
+import vulkan;
 
 import :Types;
 
@@ -129,7 +121,7 @@ namespace YT
                 return MaxUINT64;
             }
 
-            memcpy(m_Ptr + start, data, size);
+            std::memcpy(m_Ptr + start, data, size);
             return start;
         }
 

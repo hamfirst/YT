@@ -1,14 +1,6 @@
-module;
-
-//import_std
-
-#include <cstddef>
-#include <cstdint>
-#include <memory>
-#include <vector>
-#include <string>
-
 module YT:QuadRender;
+
+import std;
 
 import :RenderManager;
 import :RenderTypes;

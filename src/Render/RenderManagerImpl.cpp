@@ -1,37 +1,22 @@
 module;
 
-//import_std
-
-#include <memory>
-#include <span>
-#include <array>
-#include <variant>
-#include <vector>
-#include <unordered_map>
-#include <functional>
-#include <any>
-#include <algorithm>
-#include <mutex>
-#include <atomic>
-#include <chrono>
-#include <ratio>
-#include <format>
-#include <iostream>
-
 #include <gsl/gsl>
 
 #include <stb_image.h>
 
-#define VULKAN_HPP_DISPATCH_LOADER_DYNAMIC 1
-#include <vulkan/vulkan.hpp>
-#include <vulkan-memory-allocator-hpp/vk_mem_alloc.hpp>
+#include <vulkan/vulkan.h>   // C API and VK_* macros; the C++ API comes from `import vulkan;`
 
 #include "../External/vulkan/VulkanDebug.h"
 
 // Loaded extensions
 import glm;
 
+#include <vulkan-memory-allocator-hpp/vk_mem_alloc.hpp>   // textual: see CMakeLists.txt (VMA_HPP_CXX_MODULE)
+
 module YT:RenderManagerImpl;
+
+import std;
+import vulkan;
 
 import :Types;
 import :BlockTable;
@@ -43,6 +28,7 @@ import :RenderManager;
 import :TransferManager;
 import :RenderReflect;
 import :DeferredImageLoad;
+import :DeferredImageLoadInternal;
 import :FontManager;
 import :FileMapper;
 import :Drawer;
@@ -64,7 +50,7 @@ VKAPI_ATTR static VkBool32 VKAPI_CALL DebugMessageFunc(
     if (callback_data->queueLabelCount > 0)
     {
         message += std::string("\t") + "Queue Labels:\n";
-        for (uint32_t i = 0; i < callback_data->queueLabelCount; i++)
+        for (std::uint32_t i = 0; i < callback_data->queueLabelCount; i++)
         {
             message += std::string("\t\t") + "labelName = <" + callback_data->pQueueLabels[i].pLabelName + ">\n";
         }
@@ -72,14 +58,14 @@ VKAPI_ATTR static VkBool32 VKAPI_CALL DebugMessageFunc(
     if (callback_data->cmdBufLabelCount > 0)
     {
         message += std::string("\t") + "CommandBuffer Labels:\n";
-        for (uint32_t i = 0; i < callback_data->cmdBufLabelCount; i++)
+        for (std::uint32_t i = 0; i < callback_data->cmdBufLabelCount; i++)
         {
             message += std::string("\t\t") + "labelName = <" + callback_data->pCmdBufLabels[i].pLabelName + ">\n";
         }
     }
     if (callback_data->objectCount > 0)
     {
-        for (uint32_t i = 0; i < callback_data->objectCount; i++)
+        for (std::uint32_t i = 0; i < callback_data->objectCount; i++)
         {
             message += std::string("\t") + "Object " + std::to_string(i) + "\n";
             message += std::string("\t\t") + "objectType   = " + vk::to_string(
@@ -176,7 +162,7 @@ namespace YT
     void RenderManager::CreatePhysicalDevice(const ApplicationInitInfo & init_info)
     {
 #if VULKAN_HPP_DISPATCH_LOADER_DYNAMIC == 1
-        VULKAN_HPP_DEFAULT_DISPATCHER.init();
+        vk::detail::defaultDispatchLoaderDynamic.init();
 #endif
 
         auto CheckLayers = [](Vector<char const*> const& layers,
@@ -193,7 +179,7 @@ namespace YT
                         properties.end(),
                         [&name](vk::LayerProperties const& property)
                         {
-                            return strcmp(property.layerName, name) == 0;
+                            return std::strcmp(property.layerName, name) == 0;
                         });
                 });
         };
@@ -241,7 +227,7 @@ namespace YT
 
 #if VULKAN_HPP_DISPATCH_LOADER_DYNAMIC == 1
         // initialize function pointers for instance
-        VULKAN_HPP_DEFAULT_DISPATCHER.init(m_Instance.get());
+        vk::detail::defaultDispatchLoaderDynamic.init(m_Instance.get());
 #endif
 
         pfnVkCreateDebugUtilsMessengerEXT = reinterpret_cast<PFN_vkCreateDebugUtilsMessengerEXT>(
@@ -279,7 +265,7 @@ namespace YT
 
         // Pick which device to use
         Optional<vk::PhysicalDevice> best_physical_device;
-        Optional<uint32_t> best_queue_index;
+        Optional<std::uint32_t> best_queue_index;
 
         m_RequiredExtensions =
         {
@@ -321,7 +307,7 @@ namespace YT
 
             Vector<vk::QueueFamilyProperties> queue_family_properties = physical_device.getQueueFamilyProperties();
 
-            for(size_t index = 0; index < queue_family_properties.size(); index++)
+            for(std::size_t index = 0; index < queue_family_properties.size(); index++)
             {
                 const vk::QueueFamilyProperties& queue_family_info = queue_family_properties[index];
                 if ((queue_family_info.queueFlags & vk::QueueFlagBits::eGraphics) &&
@@ -959,7 +945,7 @@ namespace YT
             m_DeferredDeleteInfos.pop();
         }
     }
-    void RenderManager::RegisterShader(const uint8_t* shader_data, std::size_t shader_data_size) noexcept
+    void RenderManager::RegisterShader(const std::uint8_t* shader_data, std::size_t shader_data_size) noexcept
     {
         if (m_ShaderModules.contains(shader_data))
         {
@@ -967,12 +953,12 @@ namespace YT
         }
 
         vk::ShaderModuleCreateInfo shader_module_create_info;
-        shader_module_create_info.pCode = reinterpret_cast<const uint32_t*>(shader_data);
+        shader_module_create_info.pCode = reinterpret_cast<const std::uint32_t*>(shader_data);
         shader_module_create_info.codeSize = shader_data_size;
         m_ShaderModules.emplace(shader_data, m_Device->createShaderModuleUnique(shader_module_create_info));
     }
 
-    void RenderManager::UnregisterShader(const uint8_t * shader_data) noexcept
+    void RenderManager::UnregisterShader(const std::uint8_t * shader_data) noexcept
     {
         if (auto shader_module = m_ShaderModules.find(shader_data); shader_module != m_ShaderModules.end())
         {
@@ -1021,7 +1007,7 @@ namespace YT
             }));
     }
 
-    bool RenderManager::BindPSO(vk::CommandBuffer & command_buffer, OptionalPtr<const void> push_data, size_t push_data_size,
+    bool RenderManager::BindPSO(vk::CommandBuffer & command_buffer, OptionalPtr<const void> push_data, std::size_t push_data_size,
                                 const PSODeferredSettings & deferred_settings, PSOHandle handle) noexcept
     {
         PSO * pso = m_PSOTable.ResolveHandle(handle);
@@ -1069,9 +1055,9 @@ namespace YT
     }
 
     BufferTypeId RenderManager::RegisterBufferType(
-        uint32_t element_size, uint32_t aligned_element_size, size_t buffer_size) noexcept
+        std::uint32_t element_size, std::uint32_t aligned_element_size, std::size_t buffer_size) noexcept
     {
-        BufferTypeId buffer_type_id { .m_BufferTypeIndex = static_cast<uint32_t>(m_BufferTypes.size()) };
+        BufferTypeId buffer_type_id { .m_BufferTypeIndex = static_cast<std::uint32_t>(m_BufferTypes.size()) };
         m_BufferTypes.emplace_back(
             BufferType
             {
@@ -1093,20 +1079,20 @@ namespace YT
         return m_IndexBufferTypeId;
     }
 
-    BufferDataHandle RenderManager::WriteToBuffer(BufferTypeId buffer_type_id, void * data, uint32_t data_size) noexcept
+    BufferDataHandle RenderManager::WriteToBuffer(BufferTypeId buffer_type_id, void * data, std::uint32_t data_size) noexcept
     {
         auto [ptr, buffer_handle] = ReserveBufferSpace(buffer_type_id, data_size);
 
         if (ptr)
         {
-            memcpy(ptr, data, data_size);
+            std::memcpy(ptr, data, data_size);
         }
 
         return buffer_handle;
     }
 
     MaybeInvalid<Pair<std::byte *, BufferDataHandle>> RenderManager::ReserveBufferSpace(
-        BufferTypeId buffer_type_id, uint32_t buffer_size) noexcept
+        BufferTypeId buffer_type_id, std::uint32_t buffer_size) noexcept
     {
         TransientBuffer & buffer = *m_FrameResources[m_FrameIndex].m_Buffers[buffer_type_id.m_BufferTypeIndex];
         auto [ptr, offset] = buffer.ReserveSpace(buffer_size);
@@ -1114,7 +1100,7 @@ namespace YT
         BufferDataHandle data_handle
         {
             .m_Index = offset / m_BufferTypes[buffer_type_id.m_BufferTypeIndex].m_AlignedSize,
-            .m_Type = static_cast<uint8_t>(buffer_type_id.m_BufferTypeIndex),
+            .m_Type = static_cast<std::uint8_t>(buffer_type_id.m_BufferTypeIndex),
         };
 
         return MakePair(ptr, data_handle);
@@ -1212,7 +1198,7 @@ namespace YT
             image, width, height, ImageFormat::R8G8B8A8Unorm);
 
         auto image_handle = MakeCustomBlockTableHandle<ImageHandle>(handle);
-        uint32_t image_index = image_handle.m_BlockIndex * ImageTable::BlockSizeValue + image_handle.m_ElemIndex;
+        std::uint32_t image_index = image_handle.m_BlockIndex * ImageTable::BlockSizeValue + image_handle.m_ElemIndex;
 
         return { image_handle, width, height, image_index };
     }
@@ -1220,7 +1206,7 @@ namespace YT
     void RenderManager::FinalizeDeferredImageLoad() noexcept
     {
         m_ImageGenerationReadyEvent.Trigger();
-        DeferredImageLoad::Finalize();
+        DeferredImageLoadInternal::Finalize();
         if (g_FontManager)
         {
             g_FontManager->FinalizeDeferredFontLoads();
@@ -1347,7 +1333,7 @@ namespace YT
         }
     }
 
-    OptionalPtr<vk::UniqueShaderModule> RenderManager::FindShaderModule(const uint8_t * shader_data) noexcept
+    OptionalPtr<vk::UniqueShaderModule> RenderManager::FindShaderModule(const std::uint8_t * shader_data) noexcept
     {
         auto itr = m_ShaderModules.find(shader_data);
         if (itr != m_ShaderModules.end())
@@ -1357,7 +1343,6 @@ namespace YT
 
         return nullptr;
     }
-
 
     bool RenderManager::UpdateBufferDescriptorSetInfo() noexcept
     {
@@ -1372,7 +1357,7 @@ namespace YT
             {
                 try
                 {
-                    size_t index = frame_resource.m_Buffers.size();
+                    std::size_t index = frame_resource.m_Buffers.size();
                     frame_resource.m_Buffers.emplace_back(
                         MakeUnique<TransientBuffer>(m_Device, m_Allocator, m_BufferTypes[index].m_BufferSize));
                 }
@@ -1413,7 +1398,7 @@ namespace YT
             }
 
             Vector<vk::DescriptorSetLayoutBinding> buffer_set_bindings;
-            uint32_t buffer_set_binding_index = 0;
+            std::uint32_t buffer_set_binding_index = 0;
             for (const BufferType & buffer_type : m_BufferTypes)
             {
                 buffer_set_bindings.emplace_back(
@@ -1509,11 +1494,11 @@ namespace YT
             Vector<vk::SpecializationMapEntry> specialization_entries;
             Vector<float> specialization_constants;
 
-            auto SetupFeatureConstants = [&](vk::PipelineShaderStageCreateInfo& create_info, Span<const uint8_t>& shader_code)
+            auto SetupFeatureConstants = [&](vk::PipelineShaderStageCreateInfo& create_info, Span<const std::uint8_t>& shader_code)
             {
                 if (!pso.m_CreateInfo.m_FeatureConstants.empty())
                 {
-                    static Map<const uint8_t*, Vector<ShaderSpecializationConstantInfo>> shader_specialization_constant_lookup;
+                    static Map<const std::uint8_t*, Vector<ShaderSpecializationConstantInfo>> shader_specialization_constant_lookup;
                     auto shader_specialization_lookup_itr = shader_specialization_constant_lookup.find(shader_code.data());
 
                     if (shader_specialization_lookup_itr == shader_specialization_constant_lookup.end())
@@ -1531,7 +1516,7 @@ namespace YT
                         if (auto feature_constant_itr = pso.m_CreateInfo.m_FeatureConstants.find(spec_entry.m_Name);
                             feature_constant_itr != pso.m_CreateInfo.m_FeatureConstants.end())
                         {
-                            assert(spec_entry.m_ConstantSize == sizeof(float));
+                            contract_assert(spec_entry.m_ConstantSize == sizeof(float));
                             specialization_entries.emplace_back(vk::SpecializationMapEntry(spec_entry.m_ConstantId, specialization_constants.size() * sizeof(float), spec_entry.m_ConstantSize));
                             specialization_constants.push_back(feature_constant_itr->second);
                         }
@@ -1889,9 +1874,9 @@ namespace YT
         }
 
         // Make sure all arrays match
-        assert(m_ImageTransferInfos.size() == m_ImageTransferStagingBuffers.size());
-        assert(m_ImageTransferInfos.size() == m_ImagePreTransferMemoryBarriers.size());
-        assert(m_ImageTransferInfos.size() == m_ImagePostTransferMemoryBarriers.size());
+        contract_assert(m_ImageTransferInfos.size() == m_ImageTransferStagingBuffers.size());
+        contract_assert(m_ImageTransferInfos.size() == m_ImagePreTransferMemoryBarriers.size());
+        contract_assert(m_ImageTransferInfos.size() == m_ImagePostTransferMemoryBarriers.size());
 
         // Remove any invalid images
         for (int index = 0; index < m_ImageTransferInfos.size(); index++)
@@ -1909,11 +1894,11 @@ namespace YT
             }
         }
 
-        assert(m_ImageTransferInfos.size() == m_ImageTransferStagingBuffers.size());
-        assert(m_ImageTransferInfos.size() == m_ImagePreTransferMemoryBarriers.size());
-        assert(m_ImageTransferInfos.size() == m_ImagePostTransferMemoryBarriers.size());
+        contract_assert(m_ImageTransferInfos.size() == m_ImageTransferStagingBuffers.size());
+        contract_assert(m_ImageTransferInfos.size() == m_ImagePreTransferMemoryBarriers.size());
+        contract_assert(m_ImageTransferInfos.size() == m_ImagePostTransferMemoryBarriers.size());
 
-        assert(m_TransferManager);
+        contract_assert(m_TransferManager);
 
         try
         {
@@ -1948,7 +1933,6 @@ namespace YT
             upload_command_buffer->pipelineBarrier2(dep_info);
 
             upload_command_buffer->end();
-
 
             vk::CommandBufferSubmitInfo command_buffer_submit_info;
             command_buffer_submit_info.setCommandBuffer(upload_command_buffer.get());

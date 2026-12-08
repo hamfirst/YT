@@ -1,19 +1,12 @@
 module;
 
-//import_std
-
-#include <vector>
-#include <cassert>
-#include <cstdint>
-#include <cstddef>
-#include <algorithm>
-
-
 #ifdef _MSC_VER
 #include <intrin.h>
 #endif
 
 export module YT:BitAllocator;
+
+import std;
 
 import :Types;
 
@@ -78,11 +71,11 @@ namespace YT
                     return result;
                 }
 #else
-                uint64_t word = ~m_Bits[index];
+                std::uint64_t word = ~m_Bits[index];
                 if (word != 0)
                 {
                     // Find the first set bit using De Bruijn sequence multiplication
-                    constexpr uint64_t debruijn64 = 0x03f79d71b4cb0a89;
+                    constexpr std::uint64_t debruijn64 = 0x03f79d71b4cb0a89;
                     constexpr int index64[64] = {
                         0,  1, 48,  2, 57, 49, 28,  3,
                         61, 58, 50, 42, 38, 29, 17,  4,
@@ -121,12 +114,12 @@ namespace YT
          */
         void ReleaseBit(std::size_t bit) noexcept
         {
-            assert(bit < m_Bits.size() * 64);
+            contract_assert(bit < m_Bits.size() * 64);
             
             int word = bit / 64;
             bit %= 64;
 
-            assert(m_Bits[word] & (1LL << bit));
+            contract_assert(m_Bits[word] & (1LL << bit));
             m_Bits[word] &= ~(1LL << bit);
 
             m_LowestFreeWordGuess = std::min(m_LowestFreeWordGuess, bit);

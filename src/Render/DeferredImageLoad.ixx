@@ -1,13 +1,7 @@
 
-module;
-
-#include <cstddef>
-#include <cstdint>
-#include <any>
-#include <utility>
-#include <stdexcept>
-
 export module YT:DeferredImageLoad;
+
+import std;
 
 import :Types;
 import :ImageReference;
@@ -19,7 +13,15 @@ namespace YT
 {
     export class DeferredImageLoad;
 
+    enum class DeferredImageLoadState
+    {
+        PreStartup,
+        Started,
+        Finalized,
+    };
+
     DeferredImageLoad * g_DeferredImageLoadHead = nullptr;
+    DeferredImageLoadState g_DeferredImageLoadState = DeferredImageLoadState::PreStartup;
 
     class DeferredImageLoad
     {
@@ -32,9 +34,14 @@ namespace YT
         DeferredImageLoad & operator=(const DeferredImageLoad &) = delete;
         DeferredImageLoad & operator=(DeferredImageLoad &&) = delete;
 
+        ~DeferredImageLoad();
+
         operator const ImageReference & () const noexcept;
         const ImageReference & operator -> () const noexcept;
         const ImageReference & operator * () const noexcept;
+
+    protected:
+        friend class DeferredImageLoadInternal;
 
         static void Start() noexcept;
         static void Finalize() noexcept;
@@ -42,8 +49,6 @@ namespace YT
     protected:
 
         Coro<void, ThreadContextType::AnyThread> AsyncLoad();
-
-        friend class RenderManager;
 
     private:
         Span<const std::byte> m_ImageData;

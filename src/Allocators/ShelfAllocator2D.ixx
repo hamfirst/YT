@@ -1,10 +1,7 @@
 
-module;
-
-#include <cstdint>
-#include <algorithm>
-
 export module YT:ShelfAllocator2D;
+
+import std;
 
 import glm;
 

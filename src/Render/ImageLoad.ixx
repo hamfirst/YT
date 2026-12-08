@@ -1,11 +1,6 @@
-module;
-
-#include <cstddef>
-#include <cstdint>
-#include <new>
-#include <cstdio>
-
 export module YT:ImageLoad;
+
+import std;
 
 import :Types;
 import :RenderTypes;

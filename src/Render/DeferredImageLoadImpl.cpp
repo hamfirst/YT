@@ -1,20 +1,11 @@
 
 module;
 
-//import_std
-
-#include <cstddef>
-#include <cstdint>
-#include <limits>
-#include <optional>
-#include <memory>
-#include <stdexcept>
-#include <coroutine>
-#include <new>
-
 #include <stb_image.h>
 
 module YT:DeferredImageLoadImpl;
+
+import std;
 
 import :Types;
 import :ImageLoad;
@@ -31,6 +22,9 @@ namespace YT
     DeferredImageLoad::DeferredImageLoad(const Span<const std::byte> & image_data) noexcept
         : m_ImageData(image_data)
     {
+        contract_assert(g_DeferredImageLoadState == DeferredImageLoadState::PreStartup &&
+            "DeferredImageLoad must be a global; Deferred loads have already been started so this image will not be loaded");
+
         m_Next = g_DeferredImageLoadHead;
         g_DeferredImageLoadHead = this;
     }
@@ -38,8 +32,27 @@ namespace YT
     DeferredImageLoad::DeferredImageLoad(const StringView & file_name) noexcept
         : m_FileName(file_name)
     {
+        contract_assert(g_DeferredImageLoadState == DeferredImageLoadState::PreStartup &&
+            "DeferredImageLoad must be a global; Deferred loads have already been started so this image will not be loaded");
+
         m_Next = g_DeferredImageLoadHead;
         g_DeferredImageLoadHead = this;
+    }
+
+    DeferredImageLoad::~DeferredImageLoad()
+    {
+        DeferredImageLoad * ptr = g_DeferredImageLoadHead;
+        DeferredImageLoad ** prev = &g_DeferredImageLoadHead;
+        while (ptr != this && ptr)
+        {
+            prev = &ptr->m_Next;
+            ptr = ptr->m_Next;
+        }
+
+        if (ptr)
+        {
+            *prev = ptr->m_Next;
+        }
     }
 
     DeferredImageLoad::operator const ImageReference & () const noexcept
@@ -59,6 +72,9 @@ namespace YT
 
     void DeferredImageLoad::Start() noexcept
     {
+        contract_assert(g_DeferredImageLoadState == DeferredImageLoadState::PreStartup);
+        g_DeferredImageLoadState = DeferredImageLoadState::Started;
+
         if (!g_DeferredImageLoadHead)
         {
             return;
@@ -88,6 +104,9 @@ namespace YT
 
     void DeferredImageLoad::Finalize() noexcept
     {
+        contract_assert(g_DeferredImageLoadState == DeferredImageLoadState::Started);
+        g_DeferredImageLoadState = DeferredImageLoadState::Finalized;
+
         for (UniquePtr<CoroBundle<void>> & bundle : g_DeferredImageLoadBundles)
         {
             bundle->WaitForCompletion();

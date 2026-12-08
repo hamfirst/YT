@@ -1,13 +1,6 @@
-module;
-
-#include <memory>
-#include <coroutine>
-#include <new>
-#include <cassert>
-#include <thread>
-#include <utility>
-
 module YT:CoroutineImpl;
+
+import std;
 
 import :Types;
 import :JobTypes;
@@ -24,7 +17,6 @@ namespace YT
 
     static constexpr std::size_t MaxCoroAllocSize = 128;
     ThreadCachedFixedBlockAllocator<std::uint64_t[MaxCoroAllocSize / 8], 4096, 65536> g_CoroAllocator;
-
 
     ThreadContextType GetCurrentThreadContext() noexcept
     {
@@ -76,7 +68,7 @@ namespace YT
 
     void SetSynchronousCoroutineHandle(std::coroutine_handle<> handle) noexcept
     {
-        assert(!g_SynchronousCoroutineHandle);
+        contract_assert(!g_SynchronousCoroutineHandle);
         g_SynchronousCoroutineHandle = handle;
     }
 
@@ -115,7 +107,7 @@ namespace YT
         , m_ResultPtr(std::exchange(rhs.m_ResultPtr, nullptr))
         , m_PromiseCoroPtr(std::exchange(rhs.m_PromiseCoroPtr, nullptr))
     {
-        assert(!rhs.m_Started);
+        contract_assert(!rhs.m_Started);
         // Bit-fields cannot bind to `std::exchange` reference parameters.
         m_Started = rhs.m_Started;
         m_Complete = rhs.m_Complete;
@@ -134,7 +126,7 @@ namespace YT
     {
         if (this != &rhs)
         {
-            assert(!m_Started && !rhs.m_Started);
+            contract_assert(!m_Started && !rhs.m_Started);
 
             if (m_CoroutineHandle)
             {
@@ -201,7 +193,7 @@ namespace YT
 
     void CoroBase::ScheduleForward() noexcept
     {
-        assert(!m_Started);
+        contract_assert(!m_Started);
         m_Started = true;
 
         m_ReturnType = GetCurrentThreadContext();
@@ -217,7 +209,7 @@ namespace YT
 
     void CoroBase::ScheduleBackward() noexcept
     {
-        assert(!m_Complete);
+        contract_assert(!m_Complete);
         m_Complete = true;
         Schedule(m_ReturnType, m_ReturnHandle, false);
     }
@@ -318,7 +310,7 @@ namespace YT
         {
             if (m_CoroutineHandle)
             {
-                assert(!m_HasReturnValue);
+                contract_assert(!m_HasReturnValue);
 
                 m_CoroutineHandle.resume();
             }

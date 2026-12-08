@@ -1,13 +1,6 @@
-module;
-
-//import_std
-
-#include <concepts>
-#include <cassert>
-#include <type_traits>
-#include <utility>
-
 export module YT:ObjectPool;
+
+import std;
 
 import :Types;
 import :FixedBlockAllocator;
@@ -68,25 +61,25 @@ namespace YT
 
         T & operator * () noexcept
         {
-            assert(m_T != nullptr);
+            contract_assert(m_T != nullptr);
             return *m_T;
         }
 
         const T & operator * () const noexcept
         {
-            assert(m_T != nullptr);
+            contract_assert(m_T != nullptr);
             return *m_T;
         }
 
         T * operator -> () noexcept
         {
-            assert(m_T != nullptr);
+            contract_assert(m_T != nullptr);
             return m_T;
         }
 
         const T * operator -> () const noexcept
         {
-            assert(m_T != nullptr);
+            contract_assert(m_T != nullptr);
             return m_T;
         }
 
@@ -175,8 +168,8 @@ namespace YT
         {
             ObjectPoolData * free_object_pool_data = reinterpret_cast<ObjectPoolData*>(&object);
 
-            assert(m_Allocator.Owns(free_object_pool_data));
-            assert(free_object_pool_data->m_Next == nullptr);
+            contract_assert(m_Allocator.Owns(free_object_pool_data));
+            contract_assert(free_object_pool_data->m_Next == nullptr);
 
             free_object_pool_data->m_Next = m_FreeList;
             m_FreeList = free_object_pool_data;

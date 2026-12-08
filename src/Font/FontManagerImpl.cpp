@@ -1,15 +1,13 @@
 
 module;
 
-#include <cstddef>
-#include <cstdint>
-#include <stdexcept>
-
 #include <ft2build.h>
 #include FT_FREETYPE_H
 #include <hb-ft.h>
 
 module YT:FontManagerImpl;
+
+import std;
 
 import :Types;
 import :FontTypes;
@@ -19,6 +17,7 @@ import :OwnedBuffer;
 import :BlockTable;
 import :FileMapper;
 import :DeferredFontLoad;
+import :DeferredFontLoadInternal;
 
 namespace YT
 {
@@ -268,6 +267,6 @@ namespace YT
 
     void FontManager::FinalizeDeferredFontLoads() noexcept
     {
-        DeferredFontLoad::Finalize();
+        DeferredFontLoadInternal::Finalize();
     }
 }

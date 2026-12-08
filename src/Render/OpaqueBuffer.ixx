@@ -1,8 +1,6 @@
-module;
-
-#include <cstddef>
-
 export module YT:OpaqueBuffer;
+
+import std;
 
 namespace YT
 {

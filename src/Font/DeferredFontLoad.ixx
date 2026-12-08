@@ -1,10 +1,6 @@
-module;
-
-#include <cstddef>
-#include <cstdint>
-#include <utility>
-
 export module YT:DeferredFontLoad;
+
+import std;
 
 import :Types;
 import :FontReference;
@@ -16,7 +12,15 @@ namespace YT
 {
     export class DeferredFontLoad;
 
+    enum class DeferredFontLoadState
+    {
+        PreStartup,
+        Started,
+        Finalized,
+    };
+
     export DeferredFontLoad * g_DeferredFontLoadHead = nullptr;
+    export DeferredFontLoadState g_DeferredFontLoadState = DeferredFontLoadState::PreStartup;
 
     class DeferredFontLoad
     {
@@ -29,9 +33,14 @@ namespace YT
         DeferredFontLoad & operator=(const DeferredFontLoad &) = delete;
         DeferredFontLoad & operator=(DeferredFontLoad &&) = delete;
 
+        ~DeferredFontLoad();
+
         operator const FontReference & () const noexcept;
         const FontReference & operator -> () const noexcept;
         const FontReference & operator * () const noexcept;
+
+    protected:
+        friend class DeferredFontLoadInternal;
 
         static void Start() noexcept;
         static void Finalize() noexcept;

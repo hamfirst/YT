@@ -1,12 +1,6 @@
-module;
-
-//import_std
-
-#include <cstddef>
-#include <cstdint>
-#include <memory>
-
 export module YT;
+
+import std;
 
 export import :Types;
 export import :OwnedBuffer;

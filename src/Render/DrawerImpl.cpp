@@ -1,22 +1,14 @@
 
 module;
 
-#include <cstddef>
-#include <cstdint>
-#include <cstring>
-#include <memory>
-#include <optional>
-#include <vector>
-#include <utility>
-
-#define VULKAN_HPP_DISPATCH_LOADER_DYNAMIC 1
-#include <vulkan/vulkan.hpp>
-
 #include "glm/vec2.hpp"
 
 import glm;
 
 module YT:DrawerImpl;
+
+import std;
+import vulkan;
 
 import :Types;
 import :RenderTypes;
@@ -106,7 +98,7 @@ namespace YT
                     auto [ptr, handle] =
                         g_RenderManager->ReserveBufferSpace(g_RenderManager->GetIndexBufferTypeId(), m_DrawElemIndexData.size());
 
-                    memcpy(ptr, m_DrawElemIndexData.data(), m_DrawElemIndexData.size() * sizeof(IndexData));
+                    std::memcpy(ptr, m_DrawElemIndexData.data(), m_DrawElemIndexData.size() * sizeof(IndexData));
                     m_DrawElemIndexData.clear();
 
                     QuadRenderData render_data;

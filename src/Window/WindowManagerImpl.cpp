@@ -1,29 +1,18 @@
 
 module;
 
-//import_std
-#include <cstddef>
-#include <cstdint>
-#include <memory>
-#include <cstdio>
-#include <cstring>
-#include <optional>
-#include <functional>
-#include <chrono>
-#include <ratio>
-#include <random>
-#include <format>
-
 #include <poll.h>
 
-#define VULKAN_HPP_DISPATCH_LOADER_DYNAMIC 1
-#include <vulkan/vulkan.hpp>
+#include <vulkan/vulkan.h>   // C API and VK_* macros; the C++ API comes from `import vulkan;`
 #include <vulkan/vulkan_wayland.h>
 
 #include <wayland-client.h>
 #include <wayland-xdg-shell-client-protocol.h>
 
 module YT:WindowManagerImpl;
+
+import std;
+import vulkan;
 
 import :Types;
 import :WindowTypes;
@@ -359,7 +348,7 @@ namespace YT
         return VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME;
     }
 
-    bool WindowManager::CheckDeviceSupport(vk::PhysicalDevice physical_device, uint32_t queue_index) const noexcept
+    bool WindowManager::CheckDeviceSupport(vk::PhysicalDevice physical_device, std::uint32_t queue_index) const noexcept
     {
         return vkGetPhysicalDeviceWaylandPresentationSupportKHR(physical_device, queue_index, m_Display);
     }
@@ -377,7 +366,7 @@ namespace YT
         VkResult result;
         if ((result = vkCreateWaylandSurfaceKHR(instance.get(), &create_info, nullptr, &vk_surface)) == VK_SUCCESS)
         {
-            vk::detail::ObjectDestroy<vk::Instance, VULKAN_HPP_DEFAULT_DISPATCHER_TYPE> deleter(instance.get());
+            vk::detail::ObjectDestroy<vk::Instance, vk::detail::DispatchLoaderDynamic> deleter(instance.get());
             resource.m_VkSurface = vk::UniqueSurfaceKHR( vk::SurfaceKHR(vk_surface), deleter);
             return true;
         }
@@ -398,15 +387,15 @@ namespace YT
         wl_display_dispatch_pending(m_Display);
     }
 
-    void WindowManager::HandleGlobal(void * data, wl_registry * registry, uint32_t name,
-                                     const char * interface, uint32_t version) noexcept
+    void WindowManager::HandleGlobal(void * data, wl_registry * registry, std::uint32_t name,
+                                     const char * interface, std::uint32_t version) noexcept
     {
         auto * self = static_cast<WindowManager *>(data);
 
         VerbosePrint(LogType::WindowManager, "interface: '{}', version: {}, name: {}",
                      interface, version, name);
 
-        if (strcmp(interface, wl_compositor_interface.name) == 0)
+        if (std::strcmp(interface, wl_compositor_interface.name) == 0)
         {
             VerbosePrint(LogType::WindowManager, "registering wl_compositor");
             self->m_Compositor = static_cast<wl_compositor *>(
@@ -417,7 +406,7 @@ namespace YT
                 FatalPrint("Failed to register wl_compositor interface");
             }
         }
-        else if (strcmp(interface, xdg_wm_base_interface.name) == 0)
+        else if (std::strcmp(interface, xdg_wm_base_interface.name) == 0)
         {
             VerbosePrint(LogType::WindowManager, "registering xdg_wm_base");
             self->m_Shell = static_cast<xdg_wm_base *>(wl_registry_bind(registry, name, &xdg_wm_base_interface, 1));
@@ -436,7 +425,7 @@ namespace YT
         }
     }
 
-    void WindowManager::HandleGlobalRemove(void * data, wl_registry * registry, uint32_t name) noexcept
+    void WindowManager::HandleGlobalRemove(void * data, wl_registry * registry, std::uint32_t name) noexcept
     {
         VerbosePrint(LogType::WindowManager, "Global remove: {}", name);
     }
@@ -447,7 +436,7 @@ namespace YT
         xdg_wm_base_pong(shell, serial);
     }
 
-    void WindowManager::HandleFrameCallback(void *data, struct wl_callback *cb, uint32_t time) noexcept
+    void WindowManager::HandleFrameCallback(void *data, struct wl_callback *cb, std::uint32_t time) noexcept
     {
         wl_callback_destroy(cb);
 
@@ -482,7 +471,7 @@ namespace YT
         {
             if (width > 0 && height > 0)
             {
-                resource->m_RequestedExtent = vk::Extent2D{ static_cast<uint32_t>(width), static_cast<uint32_t>(height) };
+                resource->m_RequestedExtent = vk::Extent2D{ static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height) };
             }
         }
     }

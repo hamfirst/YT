@@ -1,15 +1,10 @@
 module;
 
-//import_std
-
 #include <cstddef>
-#include <cstdint>
-#include <utility>
-#include <concepts>
-#include <format>
-#include <type_traits>
 
 export module YT:Widget;
+
+import std;
 
 import :Types;
 import :BlockTable;
@@ -87,7 +82,6 @@ namespace YT
             rhs.m_Deleter = nullptr;
         }
 
-
         template <typename BaseClass> requires std::derived_from<BaseClass, WidgetClass>
         WidgetRef(const WidgetRef<BaseClass> & rhs)
         {
@@ -149,12 +143,12 @@ namespace YT
             DecRef();
         }
 
-        [[nodiscard]] OptionalPtr<WidgetClass> * operator * () noexcept
+        [[nodiscard]] OptionalPtr<WidgetClass> operator * () noexcept
         {
             return m_Widget;
         }
 
-        [[nodiscard]] OptionalPtr<const WidgetClass> * operator * () const noexcept
+        [[nodiscard]] OptionalPtr<const WidgetClass> operator * () const noexcept
         {
             return m_Widget;
         }
@@ -394,10 +388,13 @@ namespace YT
             {
                 WidgetStorage<MyWidgetClass> * storage = GetWidgetStorage().ResolveHandle(handle);
 
-                visitor(
-                    WidgetHandle<MyWidgetClass>(storage,
-                        reinterpret_cast<MyWidgetClass *>(&storage->m_Data),
-                        [](void * ptr) { auto widget = static_cast<MyWidgetClass *>(ptr); delete widget; }));
+                if (storage)
+                {
+                    visitor(
+                        WidgetHandle<MyWidgetClass>(&storage->m_Base,
+                            reinterpret_cast<MyWidgetClass *>(&storage->m_Data),
+                            [](void * ptr) { auto widget = static_cast<MyWidgetClass *>(ptr); delete widget; }));
+                }
             });
         }
 

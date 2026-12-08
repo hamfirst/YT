@@ -1,20 +1,12 @@
 
 module;
 
-//import_std
-#include <optional>
-#include <vector>
-#include <string>
-#include <unordered_map>
-#include <unordered_set>
-#include <format>
-#include <ranges>
-
-#define VULKAN_HPP_DISPATCH_LOADER_DYNAMIC 1
-#include <vulkan/vulkan.hpp>
 #include <spirv-reflect/spirv_reflect.h>
 
 export module YT:ShaderBuilder;
+
+import std;
+import vulkan;
 
 import :Types;
 import :GLSLang;
@@ -260,7 +252,7 @@ namespace YT
 			glslang::GlslangToSpv(*program.getIntermediate(stage), spriv);
 
 			out_spirv.resize(spriv.size() * sizeof(unsigned int));
-			memcpy(out_spirv.data(), spriv.data(), spriv.size() * sizeof(unsigned int));
+			std::memcpy(out_spirv.data(), spriv.data(), spriv.size() * sizeof(unsigned int));
 
 			return true;
 		}

@@ -1,10 +1,6 @@
-module;
-
-#include <cstddef>
-#include <cstdint>
-#include <limits>
-
 export module YT:FontReference;
+
+import std;
 
 import :Types;
 import :FontTypes;

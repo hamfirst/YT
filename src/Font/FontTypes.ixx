@@ -1,9 +1,6 @@
-module;
-
-#include <cstddef>
-#include <cstdint>
-
 export module YT:FontTypes;
+
+import std;
 
 import :Types;
 import :BlockTable;

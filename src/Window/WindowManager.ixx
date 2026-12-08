@@ -1,19 +1,12 @@
 module;
 
-//import_std
-
-#include <cstddef>
-#include <cstdint>
-#include <memory>
-#include <chrono>
-
 #include <wayland-client.h>
 #include <wayland-xdg-shell-client-protocol.h>
 
-#define VULKAN_HPP_DISPATCH_LOADER_DYNAMIC 1
-#include <vulkan/vulkan.hpp>
-
 module YT:WindowManager;
+
+import std;
+import vulkan;
 
 import :Types;
 import :WindowResource;
@@ -56,18 +49,18 @@ namespace YT
         constexpr static WindowHandleData s_InvalidWindowHandle = {};
 
         [[nodiscard]] static const char * GetSurfaceExtensionName() noexcept;
-        [[nodiscard]] bool CheckDeviceSupport(vk::PhysicalDevice physical_device, uint32_t queue_index) const noexcept;
+        [[nodiscard]] bool CheckDeviceSupport(vk::PhysicalDevice physical_device, std::uint32_t queue_index) const noexcept;
         [[nodiscard]] bool CreateRenderSurface(vk::UniqueInstance & instance, WindowResource & resource) const noexcept;
 
         void SyncBeforeSurfaceDestroy() noexcept;
 
     private:
-        static void HandleGlobal(void * data, wl_registry * registry, uint32_t name,
-                                 const char * interface, uint32_t version) noexcept;
+        static void HandleGlobal(void * data, wl_registry * registry, std::uint32_t name,
+                                 const char * interface, std::uint32_t version) noexcept;
 
-        static void HandleGlobalRemove(void * data, wl_registry * registry, uint32_t name) noexcept;
+        static void HandleGlobalRemove(void * data, wl_registry * registry, std::uint32_t name) noexcept;
 
-        static void HandleFrameCallback(void *data, struct wl_callback *cb, uint32_t time) noexcept;
+        static void HandleFrameCallback(void *data, struct wl_callback *cb, std::uint32_t time) noexcept;
 
         static void HandleShellPing(void * data, struct xdg_wm_base * shell, std::uint32_t serial) noexcept;
         static void HandleShellSurfaceConfigure(void * data, struct xdg_surface * shellSurface, std::uint32_t serial) noexcept;
@@ -75,7 +68,6 @@ namespace YT
         static void HandleToplevelConfigure(void * data, struct xdg_toplevel * toplevel,
                                             std::int32_t width, std::int32_t height, struct wl_array * states) noexcept;
         static void HandleToplevelClose(void * data, struct xdg_toplevel * toplevel) noexcept;
-
 
     private:
         friend class WindowManagerInternal;

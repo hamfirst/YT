@@ -1,20 +1,6 @@
-module;
-
-//import_std
-
-#include <cstddef>
-#include <cstdint>
-#include <atomic>
-#include <random>
-#include <mutex>
-#include <memory>
-#include <optional>
-#include <array>
-#include <bit>
-#include <type_traits>
-
-
 export module YT:BlockTable;
+
+import std;
 
 import :Types;
 
@@ -56,6 +42,20 @@ namespace YT
             return (m_Data.load(std::memory_order_acquire) & Uint32_Max) == generation;
         }
 
+        [[nodiscard]] bool CheckGenerationAndSetToZeroIfMatch(std::uint32_t generation) noexcept
+        {
+            std::uint64_t data = m_Data.load(std::memory_order_acquire);
+            while ((data & Uint32_Max) == generation)
+            {
+                if (m_Data.compare_exchange_weak(data, 0, std::memory_order::acq_rel))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
         [[nodiscard]] std::uint32_t GetGeneration() const noexcept
         {
             return m_Data.load(std::memory_order_acquire) & Uint32_Max;
@@ -69,7 +69,7 @@ namespace YT
                 std::uint64_t cur_gen = (data & Uint32_Max);
                 std::uint64_t cur_ref = (data >> 32) & Uint32_Max;
 
-                if (cur_gen != generation)
+                if (cur_gen != generation || cur_ref == 0)
                 {
                     return false;
                 }
@@ -85,7 +85,7 @@ namespace YT
 
         void IncRefNoValidation() noexcept
         {
-            m_Data.fetch_add(Uint32_Max + 1, std::memory_order_release);
+            m_Data.fetch_add(static_cast<std::uint64_t>(Uint32_Max) + 1, std::memory_order_release);
         }
 
         bool DecRef(std::uint32_t generation, std::uint32_t & out_ref_count) noexcept
@@ -119,10 +119,10 @@ namespace YT
 
         bool DecRefNoValidation() noexcept
         {
-            std::uint64_t result = m_Data.fetch_sub(Uint32_Max + 1, std::memory_order_release);
+            std::uint64_t result = m_Data.fetch_sub(static_cast<std::uint64_t>(Uint32_Max) + 1, std::memory_order_acq_rel);
 
-            std::uint64_t cur_ref = (result >> 32) & Uint32_Max;
-            return cur_ref != 0;
+            std::uint64_t old_ref = (result >> 32) & Uint32_Max;
+            return old_ref != 1;
         }
 
     private:
@@ -259,12 +259,13 @@ namespace YT
         void Clear() noexcept
         {
             std::lock_guard guard(m_BlockAllocMutex);
-            for (UniquePtr<Block> & block : m_Blocks)
+            for (std::atomic<Block *> & block_ref : m_Blocks)
             {
+                Block * block = block_ref.load(std::memory_order_acquire);
                 if (block)
                 {
                     int element_index = 0;
-                    for (int word_index = 0; word_index < BlockSize / 64; ++word_index, ++element_index)
+                    for (int word_index = 0; word_index < BlockSize / 64; ++word_index)
                     {
                         std::uint64_t word = block->m_BlockAlloc[word_index].load(std::memory_order_acquire);
                         if (word == 0)
@@ -293,7 +294,11 @@ namespace YT
                     }
                 }
 
-                block.reset();
+                if (block != nullptr)
+                {
+                    delete block;
+                    block_ref = nullptr;
+                }
             }
         }
 
@@ -315,15 +320,20 @@ namespace YT
             // Try to find a block with free space
             for (int block_index = 0; block_index < BlockCount; ++block_index)
             {
-                UniquePtr<Block> & block = m_Blocks[block_index];
+                std::atomic<Block *> & block_ref = m_Blocks[block_index];
+                Block * block = block_ref.load(std::memory_order::acquire);
+
                 // Make a new block
                 if (!block)
                 {
                     std::lock_guard guard(m_BlockAllocMutex);
+
                     // Check the block again in case another thread got in here
+                    block = block_ref.load(std::memory_order::relaxed);
                     if (!block)
                     {
-                        block = MakeUnique<Block>();
+                        block = new Block();
+                        block_ref.store(block, std::memory_order::release);
                     }
                 }
 
@@ -359,18 +369,15 @@ namespace YT
                 return false;
             }
 
-            if (!m_Blocks[handle.m_BlockIndex])
+            Block * block = m_Blocks[handle.m_BlockIndex].load(std::memory_order_acquire);
+            if (!block)
             {
                 return false;
             }
 
-            UniquePtr<Block> & block = m_Blocks[handle.m_BlockIndex];
             ElementStorage & element = block->m_BlockData[handle.m_ElemIndex];
-
-            if (element.m_GenerationRefCount.CheckGeneration(handle.m_Generation))
+            if (element.m_GenerationRefCount.CheckGenerationAndSetToZeroIfMatch(handle.m_Generation))
             {
-                element.m_GenerationRefCount.SetGenerationAndRefCount(0);
-
                 try
                 {
                     T * t = reinterpret_cast<T *>(&element.m_Buffer);
@@ -412,12 +419,13 @@ namespace YT
                 return nullptr;
             }
 
-            if (!m_Blocks[handle.m_BlockIndex])
+            Block* block = m_Blocks[handle.m_BlockIndex].load(std::memory_order_acquire);
+            if (!block)
             {
                 return nullptr;
             }
 
-            ElementStorage & element = m_Blocks[handle.m_BlockIndex]->m_BlockData[handle.m_ElemIndex];
+            ElementStorage & element = block->m_BlockData[handle.m_ElemIndex];
             if (element.m_GenerationRefCount.CheckGeneration(handle.m_Generation))
             {
                 return reinterpret_cast<T *>(&element.m_Buffer);
@@ -437,13 +445,17 @@ namespace YT
          * @return A pointer to the generation reference count, or nullptr if the handle is invalid
          */
         OptionalPtr<BlockTableGenerationRefCount> GetGenerationPointer(BlockTableHandle handle) noexcept
+            pre(handle.m_BlockIndex < BlockCount)
         {
             if (handle.m_Generation == 0)
             {
                 return nullptr;
             }
 
-            ElementStorage & element = m_Blocks[handle.m_BlockIndex]->m_BlockData[handle.m_ElemIndex];
+            Block * block = m_Blocks[handle.m_BlockIndex].load(std::memory_order_acquire);
+            contract_assert(block != nullptr);
+
+            ElementStorage & element = block->m_BlockData[handle.m_ElemIndex];
             if (element.m_GenerationRefCount.CheckGeneration(handle.m_Generation))
             {
                 return &element.m_GenerationRefCount;
@@ -470,14 +482,16 @@ namespace YT
         {
             for (int block_index = 0; block_index < BlockCount; ++block_index)
             {
-                if (m_Blocks[block_index])
+                Block * block = m_Blocks[block_index].load(std::memory_order_acquire);
+                if (block)
                 {
                     int element_index = 0;
-                    for (int word_index = 0; word_index < BlockSize / 64; ++word_index, ++element_index)
+                    for (int word_index = 0; word_index < BlockSize / 64; ++word_index)
                     {
-                        std::uint64_t word = m_Blocks[block_index]->m_BlockAlloc[word_index].load(std::memory_order_acquire);
+                        std::uint64_t word = block->m_BlockAlloc[word_index].load(std::memory_order_acquire);
                         if (word == 0)
                         {
+                            element_index += 64;
                             continue;
                         }
 
@@ -485,7 +499,7 @@ namespace YT
                         {
                             if (word & (1ULL << bit_index))
                             {
-                                ElementStorage & element = m_Blocks[block_index]->m_BlockData[element_index];
+                                ElementStorage & element = block->m_BlockData[element_index];
             
                                 visitor(BlockTableHandle
                                 {
@@ -517,7 +531,7 @@ namespace YT
         }
     private:
 
-        bool AllocateSlot(UniquePtr<Block> & block, int element_index) noexcept
+        bool AllocateSlot(Block * block, int element_index) noexcept
         {
             std::atomic_uint64_t & alloc_bits = block->m_BlockAlloc[element_index / 64];
             int bit_index = element_index % 64;
@@ -539,7 +553,7 @@ namespace YT
             }
         }
 
-        void ReleaseSlot(UniquePtr<Block> & block, int element_index) noexcept
+        void ReleaseSlot(Block * block, int element_index) noexcept
         {
             std::atomic_uint64_t & alloc_bits = block->m_BlockAlloc[element_index / 64];
             int bit_index = element_index % 64;
@@ -557,7 +571,7 @@ namespace YT
         }
 
         template <typename... Args>
-        BlockTableHandle AssignSlot(UniquePtr<Block> & block, int block_index, int element_index, Args &&... args) noexcept
+        BlockTableHandle AssignSlot(Block * block, int block_index, int element_index, Args &&... args) noexcept
         {
             std::uint32_t generation = m_NextGeneration.fetch_add(1, std::memory_order_relaxed);
 
@@ -576,7 +590,7 @@ namespace YT
             };
         }
 
-        Optional<int> FindSlotInBlock(UniquePtr<Block> & block) noexcept
+        Optional<int> FindSlotInBlock(Block * block) noexcept
         {
             auto CheckWord = [&](int word) -> Optional<int>
             {
@@ -618,7 +632,7 @@ namespace YT
             return {};
         }
 
-        Optional<int> ReserveSlotInBlock(UniquePtr<Block> & block) noexcept
+        Optional<int> ReserveSlotInBlock(Block * block) noexcept
         {
             if (block->m_FreeCount.fetch_sub(1, std::memory_order_acquire) > 0)
             {
@@ -640,11 +654,10 @@ namespace YT
             return {};
         }
 
-
     private:
 
         Mutex m_BlockAllocMutex;
-        std::array<UniquePtr<Block>, BlockCount> m_Blocks = { };
+        std::array<std::atomic<Block*>, BlockCount> m_Blocks = { };
         std::atomic_uint32_t m_NextGeneration = 1;
 
     };

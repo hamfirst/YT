@@ -1,10 +1,6 @@
-module;
-
-#include <cstddef>
-#include <cstdlib>
-#include <cstring>
-
 export module YT:OwnedBuffer;
+
+import std;
 
 import :Types;
 

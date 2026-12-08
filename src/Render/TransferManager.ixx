@@ -1,14 +1,7 @@
-module;
-
-#include <memory>
-#include <optional>
-#include <thread>
-#include <coroutine>
-
-#define VULKAN_HPP_DISPATCH_LOADER_DYNAMIC 1
-#include <vulkan/vulkan.hpp>
-
 export module YT:TransferManager;
+
+import std;
+import vulkan;
 
 import :Types;
 import :RenderTypes;
@@ -101,8 +94,8 @@ namespace YT
 
             Vector<ImageCopyInfo> m_ImageCopyInfos;
 
-            uint64_t m_WaitSemaphoreValue = 0;
-            uint64_t m_SignalSemaphoreValue = 0;
+            std::uint64_t m_WaitSemaphoreValue = 0;
+            std::uint64_t m_SignalSemaphoreValue = 0;
         };
     };
 }

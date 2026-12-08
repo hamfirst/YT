@@ -1,11 +1,6 @@
-module;
-
-//import_std
-#include <exception>
-#include <iostream>
-#include <chrono>
-
 export module YT:Init;
+
+import std;
 
 import :Types;
 

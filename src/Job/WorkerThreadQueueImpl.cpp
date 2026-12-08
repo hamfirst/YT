@@ -1,12 +1,7 @@
 
-module;
-
-//import_std
-
-#include <thread>
-#include <new>
-
 module YT:WorkerThreadQueueImpl;
+
+import std;
 
 import :Types;
 import :Coroutine;

@@ -1,18 +1,6 @@
-module;
-
-//import_std
-#include <cstddef>
-#include <cstdint>
-#include <memory>
-#include <vector>
-#include <string>
-#include <format>
-#include <functional>
-#include <stdexcept>
-#include <type_traits>
-#include <utility>
-
 module YT:QuadRenderImpl;
+
+import std;
 
 import :RenderManager;
 import :RenderTypes;
@@ -40,7 +28,6 @@ namespace YT
     {
 #embed "../../shaders/Quad/Footer.qfrag"
     };
-
 
     bool QuadRender::CreateQuadRender(const ApplicationInitInfo & init_info) noexcept
     {

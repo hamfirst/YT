@@ -1,9 +1,5 @@
 module;
 
-//import_std
-#include <cassert>
-#include <format>
-
 #ifdef COMPILE_REFLECTION
 //#include <meta>
 #endif
@@ -11,6 +7,8 @@ module;
 import glm;
 
 export module YT:RenderReflect;
+
+import std;
 
 import :Types;
 import :RenderTypes;
@@ -71,7 +69,7 @@ namespace YT
             class_name = "DrawerData";
         }
 
-        assert(!class_name.empty());
+        contract_assert(!class_name.empty());
         return class_name;
     }
 #endif
@@ -261,7 +259,7 @@ namespace YT
             return str;
         }
 
-        assert(false);
+        contract_assert(false);
         String str;
         return str;
 #endif

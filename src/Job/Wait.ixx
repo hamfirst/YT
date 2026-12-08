@@ -1,11 +1,10 @@
 module;
 
-#include <cstddef>
-#include <cstdint>
-
 #include "WaitImpl.h"
 
 export module YT:Wait;
+
+import std;
 
 namespace YT
 {

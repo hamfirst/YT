@@ -1,17 +1,11 @@
 module;
 
-#include <cstddef>
-#include <cstdint>
-#include <cassert>
-#include <utility>
-#include <stdexcept>
-#include <type_traits>
-
-#define VULKAN_HPP_DISPATCH_LOADER_DYNAMIC 1
-#include <vulkan/vulkan.hpp>
-#include <vulkan-memory-allocator-hpp/vk_mem_alloc.hpp>
+#include <vulkan-memory-allocator-hpp/vk_mem_alloc.hpp>   // textual: see CMakeLists.txt (VMA_HPP_CXX_MODULE)
 
 module YT:ImageBuffer;
+
+import std;
+import vulkan;
 
 import :Types;
 import :RenderTypes;
@@ -194,7 +188,7 @@ namespace YT
 
         [[nodiscard]] vk::ImageMemoryBarrier2 TransitionToLayout(ImageLayout new_layout) noexcept
         {
-            assert(new_layout != ImageLayout::Unknown);
+            contract_assert(new_layout != ImageLayout::Unknown);
             vk::ImageMemoryBarrier2 memory_barrier;
 
             memory_barrier.oldLayout = GetVkImageLayout(m_Layout);
@@ -222,7 +216,7 @@ namespace YT
 
         [[nodiscard]] vk::ImageMemoryBarrier2 TransitionToOwner(ImageOwner new_owner) noexcept
         {
-            assert(new_owner != ImageOwner::Unknown);
+            contract_assert(new_owner != ImageOwner::Unknown);
 
             vk::ImageMemoryBarrier2 memory_barrier = TransitionToLayout(GetDefaultImageLayoutForOwner(new_owner));
 

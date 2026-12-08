@@ -1,17 +1,10 @@
 module;
 
-//import_std
-
 #include <cstddef>
-#include <cassert>
-#include <algorithm>
-#include <atomic>
-#include <exception>
-#include <mutex>
-#include <vector>
-#include <format>
 
 export module YT:FixedBlockAllocator;
+
+import std;
 
 import :Types;
 
@@ -32,6 +25,8 @@ namespace YT
     public:
         static_assert(sizeof(T) >= sizeof(std::size_t));
 
+        enum GrowthType { NoGrowth };
+
         /**
          * @brief Constructs a FixedBlockAllocator with the specified initial allocation size and maximum size.
          * 
@@ -40,7 +35,7 @@ namespace YT
          * @param max_size The maximum number of blocks that can be allocated.
          *                 If 0, no limit is enforced.
          */
-        explicit FixedBlockAllocator(std::size_t initial_allocation = 128, std::size_t max_size = 0) noexcept
+        FixedBlockAllocator(std::size_t initial_allocation = 128, std::size_t max_size = 0) noexcept
             : m_MaxSize(max_size)
         {
             if (initial_allocation > 0)
@@ -48,6 +43,11 @@ namespace YT
                 Grow(initial_allocation);
                 m_NextGrowSize = initial_allocation * 2;
             }
+        }
+
+        explicit FixedBlockAllocator(GrowthType growth_type, std::size_t max_size = 0) noexcept
+            : m_MaxSize(max_size), m_NextGrowSize(0)
+        {
         }
 
         /**
@@ -119,6 +119,11 @@ namespace YT
         {
             if (m_Head == nullptr)
             {
+                if (m_NextGrowSize == 0)
+                {
+                    return nullptr;
+                }
+
                 std::size_t grow_size = m_NextGrowSize;
                 if (m_MaxSize != 0)
                 {
@@ -158,7 +163,7 @@ namespace YT
                 return false;
             }
 
-            if (m_FreeCount >= m_MaxSize)
+            if (m_MaxSize > 0 && m_FreeCount >= m_MaxSize)
             {
                 return false;
             }
@@ -217,6 +222,11 @@ namespace YT
          */
         void Grow(std::size_t grow_size) noexcept
         {
+            if (grow_size == 0)
+            {
+                return;
+            }
+
             try
             {
                 UniquePtr<Block[]> new_blocks = MakeUnique<Block[]>(grow_size);
@@ -296,11 +306,10 @@ namespace YT
     class ThreadSafeFixedBlockAllocator
     {
     public:
-        static_assert(sizeof(T) >= sizeof(std::size_t));
 
         /**
          * @brief Constructs a ThreadSafeFixedBlockAllocator with the specified initial allocation size.
-         * 
+         *
          * @param initial_allocation The number of blocks to allocate initially.
          *                          If 0, no initial allocation is performed.
          */
@@ -308,8 +317,15 @@ namespace YT
         {
             if (initial_allocation > 0)
             {
-                m_NextGrowSize = initial_allocation;
-                Grow();
+                while (m_TotalCapacity < initial_allocation)
+                {
+                    GrowLocked();
+                }
+            }
+            else
+            {
+                // A single grow just to get some elements in the list
+                GrowLocked();
             }
         }
 
@@ -321,7 +337,7 @@ namespace YT
         /**
          * @brief Deleted move constructor.
          */
-        ThreadSafeFixedBlockAllocator(ThreadSafeFixedBlockAllocator && rhs) noexcept = delete;
+        ThreadSafeFixedBlockAllocator(ThreadSafeFixedBlockAllocator &&rhs) noexcept = delete;
 
         /**
          * @brief Deleted copy assignment operator.
@@ -338,9 +354,9 @@ namespace YT
          */
         ~ThreadSafeFixedBlockAllocator() noexcept
         {
-            for (const auto& allocation : m_Allocations)
+            for (std::uint64_t index = 0; index < m_NumAllocations; ++index)
             {
-                delete[] allocation.blocks;
+                delete[] m_Allocations[index].blocks;
             }
         }
 
@@ -353,16 +369,28 @@ namespace YT
         {
             while (true)
             {
-                Block * block = m_Head.load(std::memory_order_acquire);
-                if (block == nullptr)
+                std::uint64_t head = m_Head.load(std::memory_order_acquire);
+
+                std::uint64_t block_id = (head & BlockIdMask);
+                if (block_id == InvalidHeadId)
                 {
                     Grow();
                     continue;
                 }
 
-                Block * next = block->m_Next.load(std::memory_order_acquire);
+                // Convert head to a block
+                std::uint64_t bit_width = std::bit_width(block_id) - 1;
+                std::uint64_t alloc_index = bit_width - BaseSizeBits;
+                std::uint64_t block_index = block_id - (1ULL << bit_width);
 
-                if (m_Head.compare_exchange_weak(block, next, std::memory_order_acq_rel, std::memory_order_acquire))
+                Block * block = &m_Allocations[alloc_index].blocks[block_index];
+
+                std::uint64_t next = block->m_Next.load(std::memory_order_acquire);
+
+                std::uint64_t new_tag = (head >> 32) + 1;
+                std::uint64_t new_head = next + (new_tag << 32);
+
+                if (m_Head.compare_exchange_weak(head, new_head, std::memory_order_acq_rel, std::memory_order_acquire))
                 {
                     return &block->m_Data;
                 }
@@ -384,9 +412,14 @@ namespace YT
             Block * block = static_cast<Block *>(data);
             while (true)
             {
-                Block * head = m_Head.load(std::memory_order_acquire);
-                block->m_Next.store(head, std::memory_order_release);
-                if (m_Head.compare_exchange_weak(head, block, std::memory_order_acq_rel, std::memory_order_acquire))
+                std::uint64_t head = m_Head.load(std::memory_order_acquire);
+
+                std::uint64_t new_tag = (head >> 32) + 1;
+                std::uint64_t new_head = (new_tag << 32) + block->m_BlockId;
+
+                std::uint64_t next = head & BlockIdMask;
+                block->m_Next.store(next, std::memory_order_release);
+                if (m_Head.compare_exchange_weak(head, new_head, std::memory_order_acq_rel, std::memory_order_acquire))
                 {
                     return;
                 }
@@ -404,8 +437,10 @@ namespace YT
             std::lock_guard lock(m_AllocationMutex);
 
             // Validate that the pointer is within our allocation range
-            for (const Allocation & allocation : m_Allocations)
+            for (std::uint64_t index = 0; index < m_NumAllocations; ++index)
             {
+                const Allocation & allocation = m_Allocations[index];
+
                 // Calculate the start and end of the allocation
                 void * start = allocation.blocks;
                 void * end = static_cast<std::byte *>(start) + (sizeof(Block) * allocation.size);
@@ -428,37 +463,62 @@ namespace YT
         /**
          * @brief Grows the allocator by allocating more blocks.
          */
+
         void Grow() noexcept
         {
             std::lock_guard lock(m_AllocationMutex);
 
-            if (m_Head.load(std::memory_order_acquire) != nullptr)
+            if ((m_Head.load(std::memory_order_acquire) & BlockIdMask) != InvalidHeadId)
             {
                 return;
             }
 
+            GrowLocked();
+        }
+
+        void GrowLocked() noexcept
+        {
             try
             {
-                UniquePtr<Block[]> new_blocks = MakeUnique<Block[]>(m_NextGrowSize);
-                m_Allocations.push_back({new_blocks.get(), m_NextGrowSize});
-
-                for (std::size_t index = 0; index < m_NextGrowSize - 1; ++index)
+                if (m_NumAllocations >= MaxAllocations)
                 {
-                    new_blocks[index].m_Next.store(&new_blocks[index + 1], std::memory_order_release);
+                    FatalPrint("Allocator has reached its limit");
+                    std::terminate();
                 }
 
-                Block * first_block = &new_blocks[0];
-                Block * last_block = &new_blocks[m_NextGrowSize - 1];
+                std::uint32_t first_block_id = (1 << (BaseSizeBits + m_NumAllocations));
+                std::uint64_t block_id = first_block_id;
+
+                std::size_t growth_size = m_NextGrowSize;
+                UniquePtr<Block[]> new_blocks = MakeUnique<Block[]>(growth_size);
+
+                m_Allocations[m_NumAllocations] = {new_blocks.get(), growth_size};
+                m_NumAllocations++;
+
+                for (std::size_t index = 0; index < growth_size - 1; ++index, ++block_id)
+                {
+                    new_blocks[index].m_Next.store(block_id + 1, std::memory_order_release);
+                    new_blocks[index].m_BlockId = block_id;
+                }
+
+                Block * last_block = &new_blocks[growth_size - 1];
+                last_block->m_BlockId = block_id;
                 new_blocks.release();
 
-                m_NextGrowSize = std::min(m_NextGrowSize * 2, static_cast<std::size_t>(1024 * 1024)); // Cap at 1M blocks
+                m_NextGrowSize = std::min(growth_size * 2, static_cast<std::size_t>(1024 * 1024)); // Cap at 1M blocks
 
                 while (true)
                 {
-                    Block * head = m_Head.load(std::memory_order_acquire);
-                    last_block->m_Next.store(head, std::memory_order_release);
-                    if (m_Head.compare_exchange_weak(head, first_block, std::memory_order_acq_rel, std::memory_order_acquire))
+                    std::uint64_t head = m_Head.load(std::memory_order_acquire);
+                    std::uint64_t next = head & BlockIdMask;
+                    last_block->m_Next.store(next, std::memory_order_release);
+
+                    std::uint64_t new_tag = (head >> 32) + 1;
+                    std::uint64_t new_head = (new_tag << 32) + first_block_id;
+
+                    if (m_Head.compare_exchange_weak(head, new_head, std::memory_order_acq_rel, std::memory_order_acquire))
                     {
+                        m_TotalCapacity += growth_size;
                         return;
                     }
                 }
@@ -469,7 +529,7 @@ namespace YT
                 if (m_NextGrowSize > 8)
                 {
                     m_NextGrowSize /= 2;
-                    Grow();
+                    GrowLocked();
                 }
                 else
                 {
@@ -485,17 +545,23 @@ namespace YT
         }
 
     private:
+
+        static constexpr std::uint64_t InvalidHeadId = 0xFFFFFFFFULL;
+        static constexpr std::uint64_t BlockIdMask = 0xFFFFFFFFULL;
+
         /**
          * @brief A block of memory that can be allocated.
          */
-        struct alignas(T) Block
+        struct Block
         {
-            union
-            {
-                std::atomic<Block *> m_Next = nullptr;  ///< Atomic pointer to the next block in the free list
-                alignas(T) std::byte m_Data[sizeof(T)];  ///< The actual data storage
-            };
+            alignas(T) std::byte m_Data[sizeof(T)] = {};  ///< The actual data storage
+
+            std::uint32_t m_BlockId = 0;
+            std::atomic<std::uint64_t> m_Next = InvalidHeadId;  ///< Atomic pointer to the next block in the free list
         };
+
+        static_assert(std::is_standard_layout_v<Block>);
+        static_assert(offsetof(Block, m_Data) == 0);
 
         /**
          * @brief Represents an allocation of multiple blocks.
@@ -506,12 +572,17 @@ namespace YT
             std::size_t size;                ///< Number of blocks in the allocation
         };
 
-        static_assert(std::atomic<Block *>::is_always_lock_free, "Block pointer must be lock free");
+        static constexpr std::uint32_t BaseSize = 8;
+        static constexpr std::uint32_t BaseSizeBits = 3;
+        static constexpr std::uint64_t MaxAllocations = 32 - BaseSizeBits - 1;
+        static_assert((1 << BaseSizeBits) == BaseSize);
 
         std::mutex m_AllocationMutex;        ///< Mutex for protecting allocations
-        Vector<Allocation> m_Allocations;    ///< List of all allocations
-        std::atomic<Block *> m_Head = nullptr; ///< Head of the free list
-        std::size_t m_NextGrowSize = 8;      ///< Size of the next growth
+        std::uint64_t m_NumAllocations = 0;
+        std::array<Allocation, MaxAllocations> m_Allocations;    ///< List of all allocations
+        std::atomic<std::uint64_t> m_Head = InvalidHeadId; ///< Head of the free list
+        std::size_t m_NextGrowSize = BaseSize;      ///< Size of the next growth
+        std::size_t m_TotalCapacity = 0;
     };
 
     /**
@@ -531,11 +602,22 @@ namespace YT
     public:
         /**
          * @brief Constructs a ThreadCachedFixedBlockAllocator.
+         *
+         * Only one instance of each specialisation may be alive at a time: the per-thread
+         * cache pointer (m_LocalAllocator) is a static thread_local, so it is shared by every
+         * instance of the same type. Threads that called MakeLocalAllocator must not use a
+         * later instance of the same type after this one is destroyed, because their cache
+         * pointer still refers to this instance's caches.
          */
         ThreadCachedFixedBlockAllocator()
         {
+#ifndef NDEBUG
+            int instance_count = s_InstanceCount.fetch_add(1, std::memory_order_relaxed);
+            contract_assert(instance_count == 0);
+#endif
+
             m_FixedAllocators.emplace_back(MakeUnique<FixedBlockAllocator<T>>(
-                InitialAllocationPerThread, MaxLocalCachePerThread));
+                FixedBlockAllocator<T>::NoGrowth, MaxLocalCachePerThread));
             m_LocalAllocator = m_FixedAllocators.back().get();
         }
 
@@ -562,7 +644,12 @@ namespace YT
         /**
          * @brief Destructor. Frees all allocated memory.
          */
-        ~ThreadCachedFixedBlockAllocator() noexcept = default;
+        ~ThreadCachedFixedBlockAllocator() noexcept
+        {
+#ifndef NDEBUG
+            s_InstanceCount.fetch_sub(1, std::memory_order_relaxed);
+#endif
+        };
 
         /**
          * @brief Allocates a block of memory.
@@ -597,9 +684,12 @@ namespace YT
         /**
          * @brief Rebalances memory between thread-local caches.
          * 
-         * This function should be called periodically to ensure efficient memory usage
-         * across all threads. It redistributes free blocks between thread-local caches
-         * to maintain a roughly equal number of free blocks per thread.
+         * Redistributes free blocks between thread-local caches to maintain a roughly
+         * equal number of free blocks per thread.
+         *
+         * Must only be called during a quiet period: no other thread may be inside
+         * Allocate, Free or MakeLocalAllocator on this allocator. It reads and modifies
+         * other threads' caches without synchronisation.
          */
         void RebalanceMemory() noexcept
         {
@@ -662,14 +752,22 @@ namespace YT
             if (!m_LocalAllocator)
             {
                 std::lock_guard lock(m_FixedAllocatorMutex);
-                m_FixedAllocators.emplace_back(MakeUnique<FixedBlockAllocator<T>>(
-                    InitialAllocationPerThread, MaxLocalCachePerThread));
+                m_FixedAllocators.emplace_back(MakeUnique<FixedBlockAllocator<T>>(FixedBlockAllocator<T>::NoGrowth, MaxLocalCachePerThread));
                 m_LocalAllocator = m_FixedAllocators.back().get();
+
+                for (std::size_t index = 0; index < InitialAllocationPerThread; ++index)
+                {
+                    m_LocalAllocator->Free(m_ThreadAllocator.Allocate());
+                }
             }
         }
 
     private:
         static thread_local FixedBlockAllocator<T> * m_LocalAllocator;  ///< Thread-local allocator
+
+#ifndef NDEBUG
+        static inline std::atomic_int s_InstanceCount = 0;
+#endif
 
         ThreadSafeFixedBlockAllocator<T> m_ThreadAllocator;  ///< Global thread-safe allocator
         Vector<UniquePtr<FixedBlockAllocator<T>>> m_FixedAllocators;  ///< List of all thread-local allocators

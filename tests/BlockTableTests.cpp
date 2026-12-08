@@ -7,6 +7,9 @@ module;
 #include <atomic>
 #include <mutex>
 #include <iostream>
+#include <algorithm>
+#include <array>
+#include <memory>
 
 module YT:BlockTableTest;
 
@@ -308,40 +311,29 @@ TEST_F(BlockTableTest, ConcurrentAllocationAndRelease)
     BlockTable<TestObject, 256, 256> table;
     const int num_threads = 4;
     const int operations_per_thread = 1000;
-    const int max_handles = 1000;  // Fixed size for the handle pool
+    const std::size_t max_handles = 1000;
     std::vector<std::thread> threads;
     std::atomic<int> allocation_failures{0};
     std::atomic<int> release_failures{0};
     std::atomic<int> total_operations{0};
-    std::atomic<int> pool_size{0};
 
-    // Create a fixed-size handle pool using a circular buffer
-    std::vector<BlockTableHandle> handle_pool(max_handles);
-    std::atomic<int> head{0};
-    std::atomic<int> tail{0};
+    // Shared pool of live handles. It's only bookkeeping for the test, so a mutex guards it; the
+    // table calls themselves happen outside the lock so they still race against each other.
+    std::mutex pool_mutex;
+    std::vector<BlockTableHandle> handle_pool;
+    handle_pool.reserve(max_handles);
 
-    // Pre-allocate some initial handles
     for (int i = 0; i < 100; ++i)
     {
-        auto handle = table.AllocateHandle(i);
-        if (handle)
+        if (auto handle = table.AllocateHandle(i))
         {
-            int current_tail = tail.load(std::memory_order_acquire);
-            int next_tail = (current_tail + 1) % max_handles;
-            if (next_tail != head.load(std::memory_order_acquire))
-            {
-                handle_pool[current_tail] = handle;
-                tail.store(next_tail, std::memory_order_release);
-                pool_size.fetch_add(1, std::memory_order_relaxed);
-            }
+            handle_pool.push_back(handle);
         }
     }
 
     for (int i = 0; i < num_threads; ++i)
     {
-        threads.emplace_back([&table, &handle_pool, &head, &tail, &pool_size, 
-                            &allocation_failures, &release_failures, &total_operations, 
-                            operations_per_thread, max_handles]()
+        threads.emplace_back([&, max_handles]()
         {
             std::random_device rd;
             std::mt19937 gen(rd());
@@ -351,22 +343,22 @@ TEST_F(BlockTableTest, ConcurrentAllocationAndRelease)
             {
                 if (dis(gen) == 0)
                 {
-                    // Try to allocate
                     auto handle = table.AllocateHandle(j);
                     if (handle)
                     {
-                        int current_tail = tail.load(std::memory_order_acquire);
-                        int next_tail = (current_tail + 1) % max_handles;
-                        if (next_tail != head.load(std::memory_order_acquire))
+                        bool stored = false;
                         {
-                            handle_pool[current_tail] = handle;
-                            tail.store(next_tail, std::memory_order_release);
-                            pool_size.fetch_add(1, std::memory_order_relaxed);
+                            std::lock_guard lock(pool_mutex);
+                            if (handle_pool.size() < max_handles)
+                            {
+                                handle_pool.push_back(handle);
+                                stored = true;
+                            }
                         }
-                        else
+
+                        if (!stored && !table.ReleaseHandle(handle))
                         {
-                            // Pool is full, release the handle
-                            table.ReleaseHandle(handle);
+                            release_failures++;
                         }
                     }
                     else
@@ -376,32 +368,21 @@ TEST_F(BlockTableTest, ConcurrentAllocationAndRelease)
                 }
                 else
                 {
-                    // Try to release
-                    while (true)
+                    BlockTableHandle handle;
+                    bool have_handle = false;
                     {
-                        int current_head = head.load(std::memory_order_acquire);
-                        int current_tail = tail.load(std::memory_order_acquire);
-                        
-                        if (current_head == current_tail)
+                        std::lock_guard lock(pool_mutex);
+                        if (!handle_pool.empty())
                         {
-                            break;  // Queue is empty
+                            handle = handle_pool.back();
+                            handle_pool.pop_back();
+                            have_handle = true;
                         }
+                    }
 
-                        auto handle = handle_pool[current_head];
-                        int next_head = (current_head + 1) % max_handles;
-                        
-                        // Try to claim this slot
-                        if (head.compare_exchange_strong(current_head, next_head, 
-                            std::memory_order_acq_rel))
-                        {
-                            pool_size.fetch_sub(1, std::memory_order_relaxed);
-                            
-                            if (!table.ReleaseHandle(handle))
-                            {
-                                release_failures++;
-                            }
-                            break;
-                        }
+                    if (have_handle && !table.ReleaseHandle(handle))
+                    {
+                        release_failures++;
                     }
                 }
                 total_operations++;
@@ -414,30 +395,312 @@ TEST_F(BlockTableTest, ConcurrentAllocationAndRelease)
         thread.join();
     }
 
-    // Log statistics
-    std::cout << "Total operations: " << total_operations << std::endl;
-    std::cout << "Allocation failures: " << allocation_failures << std::endl;
-    std::cout << "Release failures: " << release_failures << std::endl;
-    std::cout << "Final pool size: " << pool_size << std::endl;
+    EXPECT_EQ(total_operations.load(), num_threads * operations_per_thread);
+    EXPECT_EQ(allocation_failures.load(), 0);
+    EXPECT_EQ(release_failures.load(), 0);
 
-    // Clean up remaining handles in the pool
-    while (true)
+    for (const auto& handle : handle_pool)
     {
-        int current_head = head.load(std::memory_order_acquire);
-        int current_tail = tail.load(std::memory_order_acquire);
-        
-        if (current_head == current_tail)
+        EXPECT_TRUE(table.ReleaseHandle(handle));
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Generation / ref-count coverage
+
+namespace BlockTableTestDetail
+{
+    struct DestroyCounter
+    {
+        static inline std::atomic<int> s_Destroyed = 0;
+        int m_Value = 0;
+        explicit DestroyCounter(int value) : m_Value(value) {}
+        ~DestroyCounter() { s_Destroyed.fetch_add(1); }
+    };
+}
+
+using namespace BlockTableTestDetail;
+
+TEST_F(BlockTableTest, StaleHandleAfterReuseIsRejected)
+{
+    BlockTable<int, 64, 4> table;
+    BlockTableHandle first = table.AllocateHandle(1);
+    ASSERT_TRUE(table.ReleaseHandle(first));
+
+    BlockTableHandle second = table.AllocateHandle(2);
+    ASSERT_NE(second, InvalidBlockTableHandle);
+
+    EXPECT_FALSE(table.ResolveHandle(first)) << "stale handle resolved";
+    EXPECT_FALSE(table.ReleaseHandle(first)) << "stale handle released the new occupant";
+    ASSERT_TRUE(table.ResolveHandle(second));
+    EXPECT_EQ(*table.ResolveHandle(second), 2);
+}
+
+TEST_F(BlockTableTest, DoubleReleaseFailsSecondTime)
+{
+    BlockTable<int, 64, 4> table;
+    BlockTableHandle handle = table.AllocateHandle(5);
+    EXPECT_TRUE(table.ReleaseHandle(handle));
+    EXPECT_FALSE(table.ReleaseHandle(handle));
+    EXPECT_FALSE(table.ReleaseHandle(InvalidBlockTableHandle));
+}
+
+TEST_F(BlockTableTest, GetHandleIndexIsUniquePerLiveHandle)
+{
+    BlockTable<int, 64, 8> table;
+    std::vector<std::uint32_t> indices;
+    for (int i = 0; i < 100; ++i)
+    {
+        BlockTableHandle handle = table.AllocateHandle(i);
+        ASSERT_NE(handle, InvalidBlockTableHandle);
+        indices.push_back(BlockTable<int, 64, 8>::GetHandleIndex(handle));
+        EXPECT_LT(indices.back(), 64u * 8u);
+    }
+    std::sort(indices.begin(), indices.end());
+    EXPECT_EQ(std::adjacent_find(indices.begin(), indices.end()), indices.end());
+}
+
+// Releasing the same handle from several threads at once must destroy the object exactly once.
+// ReleaseHandle checks the generation and then clears it in two separate steps, so two releasers
+// can both pass the check.
+TEST_F(BlockTableTest, ConcurrentReleaseOfSameHandleDestroysOnce)
+{
+    constexpr int Rounds = 2000;
+    constexpr int Threads = 4;
+    BlockTable<DestroyCounter, 64, 4> table;
+
+    int double_releases = 0;
+    for (int round = 0; round < Rounds; ++round)
+    {
+        BlockTableHandle handle = table.AllocateHandle(round);
+        ASSERT_NE(handle, InvalidBlockTableHandle);
+        DestroyCounter::s_Destroyed = 0;
+
+        std::atomic<int> successes = 0;
+        std::atomic<bool> go = false;
+        std::vector<std::thread> threads;
+        for (int t = 0; t < Threads; ++t)
         {
-            break;  // Queue is empty
+            threads.emplace_back([&]
+            {
+                while (!go.load()) {}
+                if (table.ReleaseHandle(handle)) { successes.fetch_add(1); }
+            });
+        }
+        go = true;
+        for (std::thread & t : threads) { t.join(); }
+
+        if (successes.load() != 1 || DestroyCounter::s_Destroyed.load() != 1)
+        {
+            ++double_releases;
+        }
+    }
+    EXPECT_EQ(double_releases, 0) << "rounds where a handle was released/destroyed more than once";
+}
+
+TEST_F(BlockTableTest, GenerationRefCountIncDec)
+{
+    BlockTableGenerationRefCount ref;
+    ref.SetGenerationAndRefCount(7, 0);
+    EXPECT_TRUE(ref.CheckGeneration(7));
+    EXPECT_FALSE(ref.CheckGeneration(8));
+    EXPECT_EQ(ref.GetGeneration(), 7u);
+
+    EXPECT_FALSE(ref.IncRef(7)) << "a count of zero is final: IncRef must not revive it";
+
+    ref.SetGenerationAndRefCount(7, 1);
+    EXPECT_TRUE(ref.IncRef(7));
+    EXPECT_TRUE(ref.IncRef(7));
+    EXPECT_FALSE(ref.IncRef(8)) << "wrong generation must not add a reference";
+
+    std::uint32_t count = 99;
+    EXPECT_TRUE(ref.DecRef(7, count));
+    EXPECT_EQ(count, 2u);
+    EXPECT_FALSE(ref.DecRef(8, count));
+    EXPECT_TRUE(ref.DecRef(7, count));
+    EXPECT_EQ(count, 1u);
+    EXPECT_TRUE(ref.DecRef(7, count));
+    EXPECT_EQ(count, 0u);
+    EXPECT_FALSE(ref.DecRef(7, count)) << "ref count must not go below zero";
+    EXPECT_FALSE(ref.IncRef(7)) << "once back at zero the count must stay there";
+    EXPECT_EQ(ref.GetGeneration(), 7u) << "ref-count changes must not touch the generation";
+}
+
+TEST_F(BlockTableTest, GenerationRefCountNoValidation)
+{
+    BlockTableGenerationRefCount ref;
+    ref.SetGenerationAndRefCount(3, 0);
+    ref.IncRefNoValidation();
+    ref.IncRefNoValidation();
+    EXPECT_TRUE(ref.CheckGeneration(3));
+
+    std::uint32_t count = 0;
+    EXPECT_TRUE(ref.IncRef(3));
+    EXPECT_TRUE(ref.DecRef(3, count));
+    EXPECT_EQ(count, 2u);
+
+    EXPECT_TRUE(ref.DecRefNoValidation()) << "2 -> 1: references remain";
+    EXPECT_FALSE(ref.DecRefNoValidation()) << "1 -> 0: this call released the last reference";
+    EXPECT_FALSE(ref.IncRef(3)) << "a released count must not be revived";
+    EXPECT_TRUE(ref.CheckGeneration(3));
+}
+
+TEST_F(BlockTableTest, GenerationRefCountConcurrentIncDec)
+{
+    // Start with one reference held, as a live widget would, so IncRef(generation) is allowed.
+    BlockTableGenerationRefCount ref;
+    ref.SetGenerationAndRefCount(1, 1);
+
+    constexpr int PerThread = 20000;
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 4; ++t)
+    {
+        threads.emplace_back([&]
+        {
+            for (int i = 0; i < PerThread; ++i) { ref.IncRef(1); }
+        });
+    }
+    for (std::thread & t : threads) { t.join(); }
+    threads.clear();
+
+    std::atomic<int> decs = 0;
+    for (int t = 0; t < 4; ++t)
+    {
+        threads.emplace_back([&]
+        {
+            std::uint32_t count = 0;
+            for (int i = 0; i < PerThread; ++i) { if (ref.DecRef(1, count)) { decs.fetch_add(1); } }
+        });
+    }
+    for (std::thread & t : threads) { t.join(); }
+
+    std::uint32_t count = 0;
+    EXPECT_EQ(decs.load(), 4 * PerThread);
+    EXPECT_TRUE(ref.DecRef(1, count)) << "the initial reference should still be held";
+    EXPECT_EQ(count, 0u);
+    EXPECT_FALSE(ref.DecRef(1, count)) << "count should be back at zero";
+    EXPECT_TRUE(ref.CheckGeneration(1));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Block walking past the first 64-slot word, and first-block creation races
+// ---------------------------------------------------------------------------------------------
+
+namespace BlockTableTestDetail
+{
+    struct DestroyRecorder
+    {
+        static inline std::vector<int> s_Destroyed;
+        int m_Value = 0;
+        explicit DestroyRecorder(int value) : m_Value(value) {}
+        ~DestroyRecorder() { s_Destroyed.push_back(m_Value); }
+    };
+}
+
+// Word 0 is fully released (exercises the zero-word skip); words 1-3 are partly live. Every visited
+// handle must be exactly one of the live handles.
+TEST_F(BlockTableTest, VisitAllHandlesBeyondFirstWord)
+{
+    BlockTable<int, 256, 2> table;
+    std::vector<BlockTableHandle> handles;
+    for (int i = 0; i < 200; ++i)
+    {
+        handles.push_back(table.AllocateHandle(i));
+        ASSERT_NE(handles.back(), InvalidBlockTableHandle);
+    }
+    for (int i = 0; i < 64; ++i)
+    {
+        ASSERT_TRUE(table.ReleaseHandle(handles[i]));
+    }
+
+    std::vector<BlockTableHandle> live(handles.begin() + 64, handles.end());
+    std::vector<BlockTableHandle> visited;
+    table.VisitAllHandles([&](BlockTableHandle handle) { visited.push_back(handle); });
+
+    auto less = [](BlockTableHandle a, BlockTableHandle b)
+    {
+        return BlockTable<int, 256, 2>::GetHandleIndex(a) < BlockTable<int, 256, 2>::GetHandleIndex(b);
+    };
+    std::ranges::sort(live, less);
+    std::ranges::sort(visited, less);
+    EXPECT_EQ(visited, live);
+
+    for (BlockTableHandle handle : visited)
+    {
+        OptionalPtr<int> value = table.ResolveHandle(handle);
+        ASSERT_TRUE(value);
+        EXPECT_GE(*value, 64);
+    }
+}
+
+// Clear must destroy exactly the live elements, including those past the first word.
+TEST_F(BlockTableTest, ClearDestroysElementsBeyondFirstWord)
+{
+    DestroyRecorder::s_Destroyed.clear();
+    {
+        BlockTable<DestroyRecorder, 256, 2> table;
+        std::vector<BlockTableHandle> handles;
+        for (int i = 0; i < 200; ++i)
+        {
+            handles.push_back(table.AllocateHandle(i));
+            ASSERT_NE(handles.back(), InvalidBlockTableHandle);
+        }
+        for (int i = 0; i < 64; ++i)
+        {
+            ASSERT_TRUE(table.ReleaseHandle(handles[i]));
         }
 
-        auto handle = handle_pool[current_head];
-        int next_head = (current_head + 1) % max_handles;
-        
-        if (head.compare_exchange_strong(current_head, next_head, 
-            std::memory_order_acq_rel))
+        DestroyRecorder::s_Destroyed.clear();
+        table.Clear();
+
+        std::vector<int> destroyed = DestroyRecorder::s_Destroyed;
+        std::ranges::sort(destroyed);
+        std::vector<int> expected;
+        for (int i = 64; i < 200; ++i)
         {
-            EXPECT_TRUE(table.ReleaseHandle(handle));
+            expected.push_back(i);
         }
+        EXPECT_EQ(destroyed, expected);
+        DestroyRecorder::s_Destroyed.clear();
+    }
+    EXPECT_TRUE(DestroyRecorder::s_Destroyed.empty()) << "destructor after Clear must not destroy anything again";
+}
+
+// Many threads allocate from a fresh table at the same moment, so several of them see the first
+// block as missing and race to create it. Every allocation must succeed with a unique handle.
+TEST_F(BlockTableTest, ConcurrentFirstBlockCreation)
+{
+    constexpr int Rounds = 200;
+    constexpr int NumThreads = 8;
+
+    for (int round = 0; round < Rounds; ++round)
+    {
+        auto table = std::make_unique<BlockTable<int, 64, 8>>();
+        std::atomic<bool> go = false;
+        std::array<BlockTableHandle, NumThreads> results{};
+        std::vector<std::thread> threads;
+
+        for (int t = 0; t < NumThreads; ++t)
+        {
+            threads.emplace_back([&, t]()
+            {
+                while (!go.load(std::memory_order_acquire)) {}
+                results[t] = table->AllocateHandle(t);
+            });
+        }
+        go.store(true, std::memory_order_release);
+        for (auto & thread : threads)
+        {
+            thread.join();
+        }
+
+        std::vector<std::uint32_t> indices;
+        for (BlockTableHandle handle : results)
+        {
+            ASSERT_NE(handle, InvalidBlockTableHandle) << "round " << round;
+            indices.push_back(BlockTable<int, 64, 8>::GetHandleIndex(handle));
+        }
+        std::ranges::sort(indices);
+        ASSERT_EQ(std::ranges::adjacent_find(indices), indices.end()) << "duplicate slot in round " << round;
     }
 }

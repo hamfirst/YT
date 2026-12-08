@@ -1,15 +1,10 @@
 module;
 
-//import_std
-
-#include <cstddef>
-#include <cstdint>
-#include <functional>
-#include <format>
-#include <optional>
 #include <plf_hive.h>
 
 export module YT:Delegate;
+
+import std;
 
 import :Types;
 

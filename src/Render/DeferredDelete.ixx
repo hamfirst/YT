@@ -1,13 +1,6 @@
-module;
-
-//import_std
-
-#include <cstddef>
-#include <new>
-#include <type_traits>
-#include <utility>
-
 module YT:DeferredDelete;
+
+import std;
 
 import :Types;
 

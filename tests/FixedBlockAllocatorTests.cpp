@@ -5,6 +5,7 @@ module;
 #include <vector>
 #include <atomic>
 #include <random>
+#include <set>
 
 module YT:FixedBlockAllocatorTests;
 
@@ -36,6 +37,38 @@ namespace YT::Tests
         ASSERT_TRUE(allocator.Free(ptr));
         void* new_ptr = allocator.Allocate();
         ASSERT_EQ(ptr, new_ptr);
+    }
+
+    // max_size == 0 means "no limit": Free must accept blocks and Allocate must reuse them
+    TEST(FixedBlockAllocatorUnlimitedTest, FreeAndReallocate)
+    {
+        FixedBlockAllocator<uint64_t> unlimited;
+        void* ptr = unlimited.Allocate();
+        ASSERT_NE(ptr, nullptr);
+        ASSERT_TRUE(unlimited.Free(ptr));
+        EXPECT_EQ(unlimited.Allocate(), ptr);
+    }
+
+    TEST(FixedBlockAllocatorUnlimitedTest, FreedBlocksAreReusedWithoutGrowing)
+    {
+        FixedBlockAllocator<uint64_t> unlimited(64);
+
+        std::vector<void*> first;
+        for (int i = 0; i < 64; ++i)
+        {
+            first.push_back(unlimited.Allocate());
+        }
+        for (void* ptr : first)
+        {
+            ASSERT_TRUE(unlimited.Free(ptr));
+        }
+        EXPECT_EQ(unlimited.GetFreeCount(), 64u);
+
+        std::set<void*> original(first.begin(), first.end());
+        for (int i = 0; i < 64; ++i)
+        {
+            EXPECT_TRUE(original.contains(unlimited.Allocate()));
+        }
     }
 
     TEST_F(FixedBlockAllocatorTest, MaxSizeAllocation)

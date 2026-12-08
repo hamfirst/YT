@@ -1,21 +1,11 @@
 
 module;
 
-//import_std
-
-#include <cassert>
-#include <memory>
-#include <array>
-#include <vector>
-#include <thread>
-#include <mutex>
-#include <semaphore>
-#include <coroutine>
-#include <new>
-
 #include <xmmintrin.h>
 
 module YT:JobManagerImpl;
+
+import std;
 
 import :Types;
 import :JobManager;
@@ -69,7 +59,7 @@ namespace YT
     {
         if (m_RunningRequestCount.fetch_add(1) == 0)
         {
-            assert(g_JobThreadID == 0);
+            contract_assert(g_JobThreadID == 0);
             m_Running.store(true, std::memory_order_release);
             m_RunningSemaphore.release(NumJobThreads - 1);
         }
@@ -79,7 +69,7 @@ namespace YT
     {
         if (m_RunningRequestCount.fetch_sub(1) == 1)
         {
-            assert(g_JobThreadID == 0);
+            contract_assert(g_JobThreadID == 0);
             m_Running.store(false, std::memory_order_release);
         }
     }
@@ -97,7 +87,7 @@ namespace YT
                 ThreadContextType current_thread = GetCurrentThreadContext();
                 if (current_thread == ThreadContextType::Job || current_thread== ThreadContextType::Main)
                 {
-                    assert(g_JobThreadID >= 0);
+                    contract_assert(g_JobThreadID >= 0);
 
                     JobBlock & block = m_Blocks[g_NextJobID][g_JobThreadID];
 

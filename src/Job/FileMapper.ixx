@@ -1,15 +1,7 @@
 
-module;
-
-#include <cstddef>
-#include <cstdint>
-#include <thread>
-#include <semaphore>
-#include <functional>
-#include <coroutine>
-#include <new>
-
 export module YT:FileMapper;
+
+import std;
 
 import :Types;
 import :JobTypes;

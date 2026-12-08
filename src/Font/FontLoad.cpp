@@ -1,15 +1,7 @@
 
-module;
-
-#include <cstddef>
-#include <cstdint>
-#include <utility>
-#include <coroutine>
-#include <new>
-#include <type_traits>
-#include <utility>
-
 module YT:FontLoadImpl;
+
+import std;
 
 import :Types;
 import :FontReference;
