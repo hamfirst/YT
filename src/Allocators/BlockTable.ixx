@@ -47,7 +47,7 @@ namespace YT
             std::uint64_t data = m_Data.load(std::memory_order_acquire);
             while ((data & Uint32_Max) == generation)
             {
-                if (m_Data.compare_exchange_weak(data, 0, std::memory_order::acq_rel))
+                if (m_Data.compare_exchange_weak(data, 0, std::memory_order_acq_rel))
                 {
                     return true;
                 }
@@ -321,7 +321,7 @@ namespace YT
             for (int block_index = 0; block_index < BlockCount; ++block_index)
             {
                 std::atomic<Block *> & block_ref = m_Blocks[block_index];
-                Block * block = block_ref.load(std::memory_order::acquire);
+                Block * block = block_ref.load(std::memory_order_acquire);
 
                 // Make a new block
                 if (!block)
@@ -329,11 +329,11 @@ namespace YT
                     std::lock_guard guard(m_BlockAllocMutex);
 
                     // Check the block again in case another thread got in here
-                    block = block_ref.load(std::memory_order::relaxed);
+                    block = block_ref.load(std::memory_order_relaxed);
                     if (!block)
                     {
                         block = new Block();
-                        block_ref.store(block, std::memory_order::release);
+                        block_ref.store(block, std::memory_order_release);
                     }
                 }
 

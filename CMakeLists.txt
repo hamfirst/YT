@@ -19,7 +19,7 @@ set(CMAKE_CXX_FLAGS "-Wno-c23-extensions ${YT_SANITIZER_FLAGS}")
 
 # C++26 contracts: checked (enforce) in Debug, skipped in optimized builds, matching how assert()
 # behaved under NDEBUG.
-add_compile_options($<$<CONFIG:Release,RelWithDebInfo,MinSizeRel>:-fcontract-evaluation-semantic=ignore>) #-Wno-interference-size  -freflection -fexpansion-statements
+add_compile_options($<$<CONFIG:Release,RelWithDebInfo,MinSizeRel>:-fcontract-evaluation-semantic=ignore> -freflection) #-Wno-interference-size  -freflection -fexpansion-statements
 set(CMAKE_TOOLCHAIN_FILE "${CMAKE_CURRENT_LIST_DIR}/vcpkg/scripts/buildsystems/vcpkg.cmake")
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
