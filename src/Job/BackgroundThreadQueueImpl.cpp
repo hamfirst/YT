@@ -1,23 +1,22 @@
 
-module YT:WorkerThreadQueueImpl;
+module YT:BackgroundThreadQueueImpl;
 
 import std;
 
 import :Types;
-import :Coroutine;
-import :WorkerThread;
-import :MultiProducerSingleConsumer;
+import :JobTypes;
+import :BackgroundThreadQueue;
 import :BackgroundTaskManager;
 
 namespace YT
 {
-    WorkerThreadQueue::WorkerThreadQueue(ThreadContextType thread_context_type)
+    BackgroundThreadQueue::BackgroundThreadQueue(ThreadContextType thread_context_type)
         : m_ThreadContextType(thread_context_type)
     {
 
     }
 
-    void WorkerThreadQueue::PushWork(Function<void()> && work) noexcept
+    void BackgroundThreadQueue::PushWork(Function<void()> && work) noexcept
     {
         while (!m_Queue.TryEnqueue(std::move(work)))
         {
@@ -32,7 +31,7 @@ namespace YT
         }
     }
 
-    int WorkerThreadQueue::TryExecuteWork() noexcept
+    int BackgroundThreadQueue::TryExecuteWork() noexcept
     {
         int work_completed = 0;
         if (m_Mutex.try_lock())
@@ -50,7 +49,7 @@ namespace YT
         return work_completed;
     }
 
-    ThreadContextType WorkerThreadQueue::GetThreadContextType() const noexcept
+    ThreadContextType BackgroundThreadQueue::GetThreadContextType() const noexcept
     {
         return m_ThreadContextType;
     }

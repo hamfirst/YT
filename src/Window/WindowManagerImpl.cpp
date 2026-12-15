@@ -229,7 +229,11 @@ namespace YT
         static constexpr xdg_toplevel_listener toplevel_listener =
         {
             .configure = HandleToplevelConfigure,
-            .close = HandleToplevelClose
+            .close = HandleToplevelClose,
+            // xdg_wm_base is bound at version 1, so these v4/v5 events are never sent.
+            // Binding a newer version requires real handlers: libwayland aborts on a null listener.
+            .configure_bounds = nullptr,
+            .wm_capabilities = nullptr,
         };
 
         xdg_toplevel_add_listener(toplevel, &toplevel_listener, handle_ptr);
@@ -260,12 +264,7 @@ namespace YT
 
     bool WindowManager::IsValidWindow(WindowHandleData handle) const noexcept
     {
-        if (const WindowResource* resource = m_WindowTable->ResolveHandle(handle))
-        {
-            return true;
-        }
-
-        return false;
+        return m_WindowTable->ResolveHandle(handle) != nullptr;
     }
 
     bool WindowManager::SetWindowContent(WindowHandleData handle, const WidgetRef<WidgetBase> & widget_ref) noexcept
@@ -425,18 +424,19 @@ namespace YT
         }
     }
 
-    void WindowManager::HandleGlobalRemove(void * data, wl_registry * registry, std::uint32_t name) noexcept
+    void WindowManager::HandleGlobalRemove([[maybe_unused]] void * data, [[maybe_unused]] wl_registry * registry,
+        std::uint32_t name) noexcept
     {
         VerbosePrint(LogType::WindowManager, "Global remove: {}", name);
     }
 
-    void WindowManager::HandleShellPing(void * data, struct xdg_wm_base * shell, std::uint32_t serial) noexcept
+    void WindowManager::HandleShellPing([[maybe_unused]] void * data, struct xdg_wm_base * shell, std::uint32_t serial) noexcept
     {
         VerbosePrint(LogType::WindowManager, "Ping: {}", serial);
         xdg_wm_base_pong(shell, serial);
     }
 
-    void WindowManager::HandleFrameCallback(void *data, struct wl_callback *cb, std::uint32_t time) noexcept
+    void WindowManager::HandleFrameCallback(void *data, struct wl_callback *cb, [[maybe_unused]] std::uint32_t time) noexcept
     {
         wl_callback_destroy(cb);
 
@@ -456,14 +456,16 @@ namespace YT
         }
     }
 
-    void WindowManager::HandleShellSurfaceConfigure(void * data, struct xdg_surface * shell_surface, std::uint32_t serial) noexcept
+    void WindowManager::HandleShellSurfaceConfigure([[maybe_unused]] void * data, struct xdg_surface * shell_surface,
+        std::uint32_t serial) noexcept
     {
         VerbosePrint(LogType::WindowManager, "Shell surface configure: {}", serial);
         xdg_surface_ack_configure(shell_surface, serial);
     }
 
-    void WindowManager::HandleToplevelConfigure(void * data, struct xdg_toplevel * toplevel,
-                                                std::int32_t width, std::int32_t height, struct wl_array * states) noexcept
+    void WindowManager::HandleToplevelConfigure(void * data, [[maybe_unused]] struct xdg_toplevel * toplevel,
+                                                std::int32_t width, std::int32_t height,
+                                                [[maybe_unused]] struct wl_array * states) noexcept
     {
         VerbosePrint(LogType::WindowManager, "Top level configure: {} {}", width, height);
         WindowHandleData handle = WindowHandleData::CreateFromPtr(data);
@@ -476,7 +478,7 @@ namespace YT
         }
     }
 
-    void WindowManager::HandleToplevelClose(void * data, struct xdg_toplevel * toplevel) noexcept
+    void WindowManager::HandleToplevelClose(void * data, [[maybe_unused]] struct xdg_toplevel * toplevel) noexcept
     {
         VerbosePrint(LogType::WindowManager, "Close");
         WindowHandleData handle = WindowHandleData::CreateFromPtr(data);

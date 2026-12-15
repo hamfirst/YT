@@ -134,7 +134,10 @@ namespace YT
         TestObject::ResetCounters();
         {
             DeferredDelete dd(TestObject(42));
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wself-move"   // self-move-assignment is what this test checks
             dd = std::move(dd);
+#pragma GCC diagnostic pop
             EXPECT_TRUE(dd);
             EXPECT_EQ(TestObject::GetConstructorCount(), 2);
             EXPECT_EQ(TestObject::GetDestructorCount(), 1);

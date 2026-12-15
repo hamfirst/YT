@@ -45,8 +45,8 @@ namespace YT
     {
         MultiProducerSingleConsumer<int, 8> queue;
 
-        EXPECT_TRUE(queue.Empty());
-        EXPECT_FALSE(queue.Full());
+        EXPECT_TRUE(queue.IsEmpty());
+        EXPECT_FALSE(queue.IsFull());
         EXPECT_EQ(queue.Size(), 0u);
 
         EXPECT_TRUE(queue.TryEnqueue(1));
@@ -63,7 +63,7 @@ namespace YT
         EXPECT_EQ(value, 3);
 
         EXPECT_FALSE(queue.TryDequeue(value));
-        EXPECT_TRUE(queue.Empty());
+        EXPECT_TRUE(queue.IsEmpty());
     }
 
     TEST_F(MultiProducerSingleConsumerTest, FullAndWraparound)
@@ -74,7 +74,7 @@ namespace YT
         EXPECT_TRUE(queue.TryEnqueue(11));
         EXPECT_TRUE(queue.TryEnqueue(12));
         EXPECT_TRUE(queue.TryEnqueue(13));
-        EXPECT_TRUE(queue.Full());
+        EXPECT_TRUE(queue.IsFull());
         EXPECT_FALSE(queue.TryEnqueue(99));
 
         int value = 0;
@@ -85,7 +85,7 @@ namespace YT
 
         EXPECT_TRUE(queue.TryEnqueue(20));
         EXPECT_TRUE(queue.TryEnqueue(21));
-        EXPECT_TRUE(queue.Full());
+        EXPECT_TRUE(queue.IsFull());
 
         EXPECT_TRUE(queue.TryDequeue(value));
         EXPECT_EQ(value, 12);
@@ -109,7 +109,7 @@ namespace YT
         EXPECT_EQ(queue.Size(), 3u);
 
         queue.Clear();
-        EXPECT_TRUE(queue.Empty());
+        EXPECT_TRUE(queue.IsEmpty());
         EXPECT_EQ(MpscLifetimeTracked::destructor_count.load(std::memory_order_relaxed), 3);
     }
 
@@ -165,7 +165,7 @@ namespace YT
                 }
 
                 if (producers_finished.load(std::memory_order_acquire) == producer_count &&
-                    queue.Empty())
+                    queue.IsEmpty())
                 {
                     break;
                 }
@@ -182,7 +182,7 @@ namespace YT
         consumer.join();
 
         EXPECT_EQ(consumed_count.load(std::memory_order_acquire), total_values);
-        EXPECT_TRUE(queue.Empty());
+        EXPECT_TRUE(queue.IsEmpty());
         for (int i = 0; i < total_values; ++i)
         {
             EXPECT_EQ(seen[static_cast<std::size_t>(i)].load(std::memory_order_relaxed), 1);

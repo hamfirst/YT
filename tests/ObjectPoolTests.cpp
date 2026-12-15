@@ -151,7 +151,10 @@ namespace YT
         {
             ObjectPool<TestObject> pool;
             auto obj = pool.GetFreeObject([] { return TestObject(42); });
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wself-move"   // self-move-assignment is what this test checks
             obj = std::move(obj);
+#pragma GCC diagnostic pop
             EXPECT_TRUE(obj);
             EXPECT_EQ((*obj).GetValue(), 42);
         }
@@ -238,7 +241,10 @@ namespace YT
         PooledObject<TestObject> obj;
         EXPECT_FALSE(obj);
         // These should not crash
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wself-move"   // self-move-assignment of an empty object is what this test checks
         obj = std::move(obj);
+#pragma GCC diagnostic pop
         PooledObject<TestObject> obj2(std::move(obj));
         EXPECT_FALSE(obj);
         EXPECT_FALSE(obj2);

@@ -214,19 +214,38 @@ namespace YT
             return memory_barrier;
         }
 
-        [[nodiscard]] vk::ImageMemoryBarrier2 TransitionToOwner(ImageOwner new_owner) noexcept
+        struct OwnerTransitionInfo
+        {
+            Optional<vk::ImageMemoryBarrier2> m_SrcImageMemoryBarrier;
+            Optional<vk::ImageMemoryBarrier2> m_DstImageMemoryBarrier;
+        };
+
+        [[nodiscard]] OwnerTransitionInfo TransitionToOwner(ImageOwner new_owner) noexcept
         {
             contract_assert(new_owner != ImageOwner::Unknown);
 
-            vk::ImageMemoryBarrier2 memory_barrier = TransitionToLayout(GetDefaultImageLayoutForOwner(new_owner));
+            OwnerTransitionInfo info;
+            vk::ImageMemoryBarrier2 layout_transition = TransitionToLayout(GetDefaultImageLayoutForOwner(new_owner));
 
-            if (m_Owner != new_owner)
+            if (m_Owner == new_owner || m_Owner == ImageOwner::Unknown)
             {
-                memory_barrier.srcQueueFamilyIndex = GetVkQueueFamily(m_Owner);
-                memory_barrier.dstQueueFamilyIndex = GetVkQueueFamily(new_owner);
+                info.m_DstImageMemoryBarrier = layout_transition;
+                return info;
             }
 
-            return memory_barrier;
+            layout_transition.srcQueueFamilyIndex = GetVkQueueFamily(m_Owner);
+            layout_transition.dstQueueFamilyIndex = GetVkQueueFamily(new_owner);
+
+            info.m_SrcImageMemoryBarrier = layout_transition;
+            info.m_DstImageMemoryBarrier = layout_transition;
+
+            info.m_SrcImageMemoryBarrier->dstStageMask = vk::PipelineStageFlagBits2::eNone;
+            info.m_SrcImageMemoryBarrier->dstAccessMask = vk::AccessFlagBits2::eNone;
+
+            info.m_DstImageMemoryBarrier->srcStageMask = vk::PipelineStageFlagBits2::eNone;
+            info.m_DstImageMemoryBarrier->srcAccessMask = vk::AccessFlagBits2::eNone;
+
+            return info;
         }
 
         [[nodiscard]] vk::Image GetImage() const noexcept

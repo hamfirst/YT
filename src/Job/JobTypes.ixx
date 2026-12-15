@@ -28,13 +28,24 @@ namespace YT
     export template <typename ReturnType>
     class CoroBundle;
 
-    static constexpr std::size_t CacheLineSize = 64;
+    export template <typename ReturnType>
+    class CoroBundleAwaiter;
 
-    export struct JobCompletionTrackingInfo
+    export struct alignas(CacheLineSize) JobCompletionTrackingInfo
     {
-        std::size_t m_LocalCount = 0;
-        std::atomic_size_t m_RemoteCount = 0;
-        std::byte m_Pad[CacheLineSize - sizeof(m_LocalCount) - sizeof(m_RemoteCount)] = {};
+        static constexpr std::uint32_t WakeMainThreadBit = 0x80000000UL;
+        static constexpr std::uint32_t ResumeContinuationBit = 0x40000000UL;
+        static constexpr std::uint32_t FlagsMask = WakeMainThreadBit | ResumeContinuationBit;
+        static constexpr std::uint32_t CountMask = ~FlagsMask;
+
+        std::uint32_t SetWakeMainThreadBit() noexcept { return m_RemainingJobs.fetch_or(WakeMainThreadBit, std::memory_order_acq_rel); }
+        std::uint32_t ClearWakeMainThreadBit() noexcept { return m_RemainingJobs.fetch_and(~WakeMainThreadBit, std::memory_order_relaxed); }
+
+        std::uint32_t SetResumeContinuationBit() noexcept { return m_RemainingJobs.fetch_or(ResumeContinuationBit, std::memory_order_acq_rel); }
+        std::uint32_t ClearResumeContinuationBit() noexcept { return m_RemainingJobs.fetch_and(~ResumeContinuationBit, std::memory_order_relaxed); }
+
+        std::atomic_uint32_t m_RemainingJobs = 0;
+        CoroBase * m_Continuation = nullptr;
     };
 
 }

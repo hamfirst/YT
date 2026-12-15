@@ -4,6 +4,8 @@ import std;
 
 namespace YT
 {
+    export constexpr std::size_t CacheLineSize = 64;
+
     /// Number of worker threads (including main thread)
     export class Threading
     {
@@ -103,7 +105,8 @@ namespace YT
     };
 
     export template <typename... Args>
-    void VerbosePrint(LogType log_type, std::format_string<Args...> format, Args&&... args)
+    void VerbosePrint([[maybe_unused]] LogType log_type, [[maybe_unused]] std::format_string<Args...> format,
+        [[maybe_unused]] Args&&... args)
     {
         //std::println(format, std::forward<Args>(args)...);
     }

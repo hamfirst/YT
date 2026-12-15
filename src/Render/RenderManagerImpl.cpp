@@ -141,6 +141,8 @@ namespace YT
 
     RenderManager::~RenderManager()
     {
+        m_Device->waitIdle();
+
         m_WhiteImage = {};
         m_BlackImage = {};
 
@@ -460,7 +462,7 @@ namespace YT
             GTransferQueueIndex != GGraphicsQueueIndex || (m_DeviceGraphicsFamilyQueueCount >= 2);
 
         m_TransferManager =
-            MakeUnique<TransferManager>(m_Device.get(), m_TransferQueue, enable_transfer_worker_thread);
+            MakeUnique<TransferManager>(m_Device.get(), m_TransferQueue, m_Allocator.get(), enable_transfer_worker_thread);
     }
 
     void RenderManager::CreateCommandPool()
@@ -597,7 +599,7 @@ namespace YT
             }
 
             vk::SemaphoreCreateInfo semaphore_create_info;
-            for (const vk::Image & swap_chain_image : resource.m_SwapChainImages)
+            for (std::size_t image_index = 0; image_index < resource.m_SwapChainImages.size(); ++image_index)   // one pair per swapchain image
             {
                 resource.m_ImageAvailableSemaphores.emplace_back(m_Device->createSemaphoreUnique(semaphore_create_info));
                 resource.m_RenderFinishedSemaphores.emplace_back(m_Device->createSemaphoreUnique(semaphore_create_info));
@@ -646,7 +648,7 @@ namespace YT
         }
 
         vk::SemaphoreCreateInfo semaphore_create_info = {};
-        for (const vk::Image & swap_chain_image : resource.m_SwapChainImages)
+        for (std::size_t image_index = 0; image_index < resource.m_SwapChainImages.size(); ++image_index)   // one pair per swapchain image
         {
             resource.m_ImageAvailableSemaphores.emplace_back(m_Device->createSemaphoreUnique(semaphore_create_info));
             resource.m_RenderFinishedSemaphores.emplace_back(m_Device->createSemaphoreUnique(semaphore_create_info));
@@ -1157,7 +1159,7 @@ namespace YT
             }
 
             UniquePtr<StagingBuffer> staging_buffer =
-                MakeUnique<StagingBuffer>(m_Device, m_Allocator, data);
+                MakeUnique<StagingBuffer>(m_Device.get(), m_Allocator.get(), data);
             m_ImageTransferStagingBuffers.emplace_back(std::move(staging_buffer));
 
             auto handle = m_ImageTable.AllocateHandle(m_Device, m_Allocator,
@@ -1878,8 +1880,8 @@ namespace YT
         contract_assert(m_ImageTransferInfos.size() == m_ImagePreTransferMemoryBarriers.size());
         contract_assert(m_ImageTransferInfos.size() == m_ImagePostTransferMemoryBarriers.size());
 
-        // Remove any invalid images
-        for (int index = 0; index < m_ImageTransferInfos.size(); index++)
+        // Remove any invalid images. Iterate backwards so erasing never shifts elements we haven't visited yet.
+        for (std::size_t index = m_ImageTransferInfos.size(); index-- > 0; )
         {
             if (!m_ImageTable.ResolveHandle(m_ImageTransferInfos[index].m_ImageHandle))
             {
@@ -1889,8 +1891,6 @@ namespace YT
 
                 PushDeferredDeleteObject(GPendingFrameTimelineValue, std::move(m_ImageTransferStagingBuffers[index]));
                 m_ImageTransferStagingBuffers.erase(m_ImageTransferStagingBuffers.begin() + index);
-
-                --index;
             }
         }
 

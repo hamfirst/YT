@@ -6,7 +6,8 @@ import std;
 import :BackgroundTaskManager;
 import :Coroutine;
 import :WorkerThread;
-import :WorkerThreadQueue;
+import :BackgroundThreadQueue;
+import :ThreadHelpers;
 
 namespace YT
 {
@@ -31,9 +32,11 @@ namespace YT
     BackgroundTaskManager::BackgroundTaskManager()
         : m_Running { true }, m_Semaphore { 0 }
     {
+        int index = 0;
         for (std::thread & thread : m_Threads)
         {
-            thread = std::thread([this]{ ThreadMain(); });
+            thread = std::thread([this, index]{ ThreadMain(index); });
+            index++;
         }
     }
 
@@ -78,10 +81,12 @@ namespace YT
         }
     }
 
-    void BackgroundTaskManager::ThreadMain()
+    void BackgroundTaskManager::ThreadMain(int index) noexcept
     {
         MakeThreadLocalCoroutineAllocator();
         SetCurrentThreadContext(ThreadContextType::Background);
+        SetCurrentThreadPriority(ThreadPriority::Low);
+        SetCurrentThreadName(String("YTBG") + std::to_string(index));
 
         while (m_Running.load(std::memory_order_relaxed))
         {
@@ -91,10 +96,10 @@ namespace YT
             while (m_Queue.TryDequeue(work))
             {
                 work();
-                m_Responses.fetch_add(1, std::memory_order_acquire);
+                m_Responses.fetch_add(1, std::memory_order_release);
             }
 
-            auto ProcessWorkQueue = [&](WorkerThreadQueue & queue) -> void
+            auto ProcessWorkQueue = [&](BackgroundThreadQueue & queue) -> void
             {
                 SetCurrentThreadContext(queue.GetThreadContextType());
                 int work_completed = queue.TryExecuteWork();

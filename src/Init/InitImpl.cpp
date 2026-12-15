@@ -89,6 +89,8 @@ namespace YT
 
     void Cleanup() noexcept
     {
+        WaitForDetachedCoroutines();
+
         g_WindowManager->CloseAllWindows();
         g_RenderManager->CleanupImmediately();
 

@@ -45,7 +45,7 @@ namespace YT
             }
         }
 
-        explicit FixedBlockAllocator(GrowthType growth_type, std::size_t max_size = 0) noexcept
+        explicit FixedBlockAllocator([[maybe_unused]] GrowthType growth_type, std::size_t max_size = 0) noexcept
             : m_MaxSize(max_size), m_NextGrowSize(0)
         {
         }
@@ -658,6 +658,10 @@ namespace YT
          */
         [[nodiscard]] void * Allocate() noexcept
         {
+            // Every thread that uses this allocator needs its own cache first (for the coroutine
+            // allocator: MakeThreadLocalCoroutineAllocator(), done at the top of each pool's thread main).
+            contract_assert(m_LocalAllocator != nullptr && "MakeLocalAllocator() was not called on this thread");
+
             if (void * local_val = m_LocalAllocator->Allocate())
             {
                 return local_val;
@@ -673,6 +677,8 @@ namespace YT
          */
         void Free(void * data) noexcept
         {
+            contract_assert(m_LocalAllocator != nullptr && "MakeLocalAllocator() was not called on this thread");
+
             if (m_LocalAllocator->Free(data))
             {
                 return;

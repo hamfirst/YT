@@ -15,11 +15,15 @@ endif()
 
 # No -fmodules here: CMake adds the module flags itself, and passing it manually breaks
 # CMake's `import std` detection ("Only `libstdc++` is supported").
-set(CMAKE_CXX_FLAGS "-Wno-c23-extensions ${YT_SANITIZER_FLAGS}")
+set(CMAKE_CXX_FLAGS "${YT_SANITIZER_FLAGS}")
 
-# C++26 contracts: checked (enforce) in Debug, skipped in optimized builds, matching how assert()
-# behaved under NDEBUG.
-add_compile_options($<$<CONFIG:Release,RelWithDebInfo,MinSizeRel>:-fcontract-evaluation-semantic=ignore> -freflection) #-Wno-interference-size  -freflection -fexpansion-statements
+# C++-only flags, restricted to CXX because GCC warns when they reach the C sources.
+#   - C++26 contracts: checked (enforce) in Debug, skipped in optimized builds, matching how
+#     assert() behaved under NDEBUG.
+#   - Reflection (P2996).
+add_compile_options(
+    $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CONFIG:Release,RelWithDebInfo,MinSizeRel>>:-fcontract-evaluation-semantic=ignore>
+    $<$<COMPILE_LANGUAGE:CXX>:-freflection>) #-Wno-interference-size -fexpansion-statements
 set(CMAKE_TOOLCHAIN_FILE "${CMAKE_CURRENT_LIST_DIR}/vcpkg/scripts/buildsystems/vcpkg.cmake")
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
@@ -92,6 +96,7 @@ set(YT_MODULE_SOURCES
         src/Allocators/BitAllocator.ixx
         src/Allocators/BlockTable.ixx
         src/Allocators/FixedBlockAllocator.ixx
+        src/Allocators/DeferredObjectPool.ixx
         src/Allocators/ObjectPool.ixx
         src/Allocators/ShelfAllocator2D.ixx
 
@@ -104,6 +109,8 @@ set(YT_MODULE_SOURCES
 
         src/Job/BackgroundTaskManager.ixx
         src/Job/BackgroundTaskManagerImpl.cpp
+        src/Job/BackgroundThreadQueue.ixx
+        src/Job/BackgroundThreadQueueImpl.cpp
         src/Job/Coroutine.ixx
         src/Job/CoroutineImpl.cpp
         src/Job/CoroEvent.ixx
@@ -112,10 +119,12 @@ set(YT_MODULE_SOURCES
         src/Job/JobManager.ixx
         src/Job/JobManagerImpl.cpp
         src/Job/JobTypes.ixx
+        src/Job/MainThreadQueue.ixx
+        src/Job/MainThreadQueueImpl.cpp
+        src/Job/ThreadHelpers.ixx
+        src/Job/ThreadHelpersImpl.cpp
         src/Job/Wait.ixx
         src/Job/WorkerThread.ixx
-        src/Job/WorkerThreadQueue.ixx
-        src/Job/WorkerThreadQueueImpl.cpp
 
         src/Queues/MultiProducerMultiConsumer.ixx
         src/Queues/MultiProducerSingleConsumer.ixx
@@ -143,6 +152,8 @@ set(YT_MODULE_SOURCES
         src/Render/RenderTypes.ixx
         src/Render/ShaderBuilder.ixx
         src/Render/StagingBuffer.ixx
+        src/Render/StagingBufferPool.ixx
+        src/Render/StaticBuffer.ixx
         src/Render/TransientBuffer.ixx
         src/Render/TransferManager.ixx
         src/Render/TransferManagerImpl.cpp
@@ -179,6 +190,16 @@ set(YT_EXTERNAL_MODULE_SOURCES
         src/External/glslang/GLSLang.ixx
 )
 
+# Third-party code compiled as part of our targets: don't report its warnings.
+set_source_files_properties(
+        ${YT_VENDOR_MODULE_SOURCES}
+        ${YT_EXTERNAL_MODULE_SOURCES}
+        src/External/stb/STBI.cpp
+        src/External/vulkan/Vulkan.cpp
+        src/External/vma/VMA.cpp
+        PROPERTIES COMPILE_OPTIONS "-w"
+)
+
 set(YT_LINK_LIBRARIES
         Microsoft.GSL::GSL
         concurrentqueue::concurrentqueue
@@ -204,6 +225,10 @@ function(add_yt_executable TARGET_NAME SOURCES)
             BASE_DIRS ${YT_VULKAN_MODULE_INCLUDE_DIR}
             FILES ${YT_VENDOR_MODULE_SOURCES})
     target_compile_definitions(${TARGET_NAME} PRIVATE ${YT_VULKAN_COMPILE_DEFINITIONS})
+
+    # Warnings for our own C++ code. Set per target rather than in CMAKE_CXX_FLAGS so they don't reach
+    # CMake's `import std` module build; third-party sources compiled into the target are silenced below.
+    target_compile_options(${TARGET_NAME} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall -Wextra>)
 
     ecm_add_wayland_client_protocol(${TARGET_NAME}
             PROTOCOL ${WaylandProtocols_DATADIR}/stable/xdg-shell/xdg-shell.xml
@@ -281,6 +306,7 @@ set(YT_TEST_MODULES
         tests/BufferTests.cpp
         tests/CoroutineTests.cpp
         tests/DeferredDeleteTests.cpp
+        tests/DeferredObjectPoolTests.cpp
         tests/DelegateTests.cpp
         tests/FixedBlockAllocatorTests.cpp
         tests/FontTests.cpp

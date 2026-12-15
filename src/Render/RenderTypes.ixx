@@ -12,6 +12,12 @@ import :BlockTable;
 
 namespace YT
 {
+    export enum class StaticBufferType
+    {
+        Vertex,
+        Index,
+    };
+
     export enum class ImageFormat
     {
         R8G8B8A8Unorm,
@@ -62,6 +68,23 @@ namespace YT
 
         return 4;
     }
+
+    export struct StagingBufferAllocation
+    {
+        vk::Buffer m_Buffer;
+        std::uint64_t m_Offset = 0;
+        Span<std::byte> m_Data;
+
+        [[nodiscard]] bool IsValid() const noexcept
+        {
+            return m_Buffer != nullptr;
+        }
+
+        [[nodiscard]] explicit operator bool() const noexcept
+        {
+            return IsValid();
+        }
+    };
 
     export enum class ShaderType
     {

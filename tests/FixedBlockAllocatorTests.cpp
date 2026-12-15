@@ -267,7 +267,10 @@ namespace YT::Tests
                 std::mt19937 gen(rd());
                 std::uniform_int_distribution<> dis(0, ptrs.size() - 1);
 
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wsign-compare"   // int loop counter against size(); always small here
                 for (int j = 0; j < ptrs.size() / 2; ++j)
+#pragma GCC diagnostic pop
                 {
                     int index = dis(gen);
                     allocator.Free(ptrs[index]);

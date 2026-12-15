@@ -2,6 +2,8 @@ export module YT:MultiProducerSingleConsumer;
 
 import std;
 
+import :Types;
+
 namespace YT
 {
     export template <typename T, std::size_t Capacity>
@@ -84,12 +86,12 @@ namespace YT
             return true;
         }
 
-        [[nodiscard]] bool Empty() const noexcept
+        [[nodiscard]] bool IsEmpty() const noexcept
         {
             return Size() == 0;
         }
 
-        [[nodiscard]] bool Full() const noexcept
+        [[nodiscard]] bool IsFull() const noexcept
         {
             return Size() == Capacity;
         }
@@ -99,6 +101,11 @@ namespace YT
             const std::size_t enqueue_pos = m_EnqueuePos.load(std::memory_order_acquire);
             const std::size_t dequeue_pos = m_DequeuePos.load(std::memory_order_acquire);
             return enqueue_pos - dequeue_pos;
+        }
+
+        [[nodiscard]] bool HasWork() const noexcept
+        {
+            return Size() > 0;
         }
 
         static consteval std::size_t MaxSize() noexcept
@@ -137,8 +144,9 @@ namespace YT
         }
 
     private:
-        alignas(64) std::atomic<std::size_t> m_EnqueuePos = 0;
-        alignas(64) std::atomic<std::size_t> m_DequeuePos = 0;
+        alignas(CacheLineSize) std::atomic<std::size_t> m_EnqueuePos = 0;
+        alignas(CacheLineSize) std::atomic<std::size_t> m_DequeuePos = 0;
+
         std::array<Slot, Capacity> m_Slots = {};
     };
 }

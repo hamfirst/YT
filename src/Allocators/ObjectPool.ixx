@@ -107,7 +107,12 @@ namespace YT
     class ObjectPool
     {
     public:
-        ObjectPool() noexcept = default;
+        ObjectPool(std::size_t max_size = 0) noexcept :
+            m_MaxFreeListSize(max_size)
+        {
+
+        }
+
         ObjectPool(const ObjectPool &) = delete;
         ObjectPool(ObjectPool &&) = delete;
 
@@ -171,6 +176,13 @@ namespace YT
             contract_assert(m_Allocator.Owns(free_object_pool_data));
             contract_assert(free_object_pool_data->m_Next == nullptr);
 
+            if (m_MaxFreeListSize > 0 && m_FreeListSize >= m_MaxFreeListSize)
+            {
+                free_object_pool_data->m_Data.~T();
+                m_Allocator.Free(free_object_pool_data);
+                return;
+            }
+
             free_object_pool_data->m_Next = m_FreeList;
             m_FreeList = free_object_pool_data;
             m_FreeListSize++;
@@ -186,6 +198,6 @@ namespace YT
         FixedBlockAllocator<ObjectPoolData> m_Allocator;
         ObjectPoolData * m_FreeList = nullptr;
         std::size_t m_FreeListSize = 0;
-
+        std::size_t m_MaxFreeListSize = 0;
     };
 }

@@ -327,10 +327,10 @@ namespace YT
         WidgetBase() = default;
         virtual ~WidgetBase() = default;
 
-        virtual void OnUpdate(double delta_time) { }
-        virtual void OnDraw(Drawer & drawer) { }
+        virtual void OnUpdate([[maybe_unused]] double delta_time) { }
+        virtual void OnDraw([[maybe_unused]] Drawer & drawer) { }
 
-        virtual void VisitChildren(Function<void(const WidgetBase&)> & callback) { }
+        virtual void VisitChildren([[maybe_unused]] Function<void(const WidgetBase&)> & callback) { }
     };
 
     template <typename MyWidgetClass, typename InitDataType, typename ParentWidgetClass>

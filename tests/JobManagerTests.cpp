@@ -262,7 +262,7 @@ namespace YT
                 {
                     children.PushJob(TreeJob(ChildId(node, i), depth + 1, params));
                 }
-                children.WaitForCompletion();
+                co_await children;      // suspend instead of blocking: blocking waits are main-thread only
                 CheckJobContext();
 
                 for (int i = 0; i < fanout; ++i)
@@ -534,5 +534,437 @@ namespace YT
                 ASSERT_EQ(bundle[i], ExpectedTree(params.m_Seed + i, 0, params)) << "iteration " << iteration << " root " << i;
             }
         }
+    }
+
+    // Destroys the job manager immediately after a bundle completes, while workers are still inside
+    // their spin budget. A worker that misses the destructor's wake and then parks would hang join().
+    TEST_F(JobManagerStressTest, ShutdownRightAfterWork)
+    {
+        Watchdog watchdog("ShutdownRightAfterWork");
+
+        // Each JobManager's threads take blocks from the global coroutine allocator that are never
+        // returned, so keep the number of managers created here well below its capacity.
+        constexpr int Iterations = 300;
+        constexpr std::uint64_t JobsPerBundle = 8;
+
+        for (int iteration = 0; iteration < Iterations; ++iteration)
+        {
+            g_JobManager.reset();
+            ASSERT_TRUE(JobManager::CreateJobManager());
+
+            CoroBundle<std::uint64_t> bundle;
+            bundle.Reserve(JobsPerBundle);
+            for (std::uint64_t i = 0; i < JobsPerBundle; ++i)
+            {
+                bundle.PushJob(LeafJob(static_cast<std::uint64_t>(iteration) * JobsPerBundle + i));
+            }
+            bundle.WaitForCompletion();
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // co_await CoroBundle: coroutines suspend on a bundle instead of blocking a thread
+    JobCoro<std::uint64_t> AwaitEmptyBundle()
+    {
+        CoroBundle<std::uint64_t> bundle;
+        co_await bundle;                                   // await_ready path: nothing to wait for
+        co_return 7;
+    }
+
+    JobCoro<std::uint64_t> JobSumOfLeaves(std::uint64_t base, std::uint64_t count)
+    {
+        CoroBundle<std::uint64_t> leaves;
+        leaves.Reserve(count);
+        for (std::uint64_t i = 0; i < count; ++i)
+        {
+            leaves.PushJob(LeafJob(base + i));
+        }
+        co_await leaves;
+        CheckJobContext();
+
+        std::uint64_t sum = 0;
+        for (std::uint64_t i = 0; i < count; ++i)
+        {
+            sum += leaves[i];
+        }
+        co_return sum;
+    }
+
+    JobCoro<std::uint64_t> AwaitTree(std::uint64_t node, int depth)
+    {
+        std::uint64_t value = Mix(node);
+        if (depth < 4)
+        {
+            CoroBundle<std::uint64_t> children;
+            children.Reserve(3);
+            for (std::uint64_t i = 0; i < 3; ++i)
+            {
+                children.PushJob(AwaitTree(node * 3 + i + 1, depth + 1));
+            }
+            co_await children;
+            CheckJobContext();
+            for (std::uint64_t i = 0; i < 3; ++i)
+            {
+                value += children[i];
+            }
+        }
+        co_return value;
+    }
+
+    std::uint64_t ExpectedAwaitTree(std::uint64_t node, int depth)
+    {
+        std::uint64_t value = Mix(node);
+        if (depth < 4)
+        {
+            for (std::uint64_t i = 0; i < 3; ++i)
+            {
+                value += ExpectedAwaitTree(node * 3 + i + 1, depth + 1);
+            }
+        }
+        return value;
+    }
+
+    BackgroundTask<std::uint64_t> BackgroundAwaitsJobs(std::uint64_t x)
+    {
+        CoroBundle<std::uint64_t> jobs;
+        jobs.Reserve(4);
+        for (std::uint64_t i = 0; i < 4; ++i)
+        {
+            jobs.PushJob(AwaitingJob(x + i));              // each job co_awaits background + main work
+        }
+        co_await jobs;
+        CheckBackgroundThread();
+
+        std::uint64_t sum = 0;
+        for (std::uint64_t i = 0; i < 4; ++i)
+        {
+            sum += jobs[i];
+        }
+        co_return sum;
+    }
+
+    MainThreadTask<std::uint64_t> MainAwaitsJobs(std::uint64_t x)
+    {
+        CoroBundle<std::uint64_t> jobs;
+        jobs.Reserve(8);
+        for (std::uint64_t i = 0; i < 8; ++i)
+        {
+            jobs.PushJob(LeafJob(x + i));
+        }
+        co_await jobs;
+        CheckMainThread();
+
+        std::uint64_t sum = 0;
+        for (std::uint64_t i = 0; i < 8; ++i)
+        {
+            sum += jobs[i];
+        }
+        co_return sum;
+    }
+
+    TEST_F(JobManagerStressTest, AwaitEmptyBundle)
+    {
+        Watchdog watchdog("AwaitEmptyBundle");
+        CoroBundle<std::uint64_t> bundle;
+        bundle.Reserve(1);
+        bundle.PushJob(AwaitEmptyBundle());
+        bundle.WaitForCompletion();
+        EXPECT_EQ(bundle[0], 7u);
+    }
+
+    TEST_F(JobManagerStressTest, JobAwaitsBundle)
+    {
+        Watchdog watchdog("JobAwaitsBundle");
+        for (int iteration = 0; iteration < 200; ++iteration)
+        {
+            const std::uint64_t base = static_cast<std::uint64_t>(iteration) * 1000;
+            CoroBundle<std::uint64_t> bundle;
+            bundle.Reserve(16);
+            for (std::uint64_t r = 0; r < 16; ++r)
+            {
+                bundle.PushJob(JobSumOfLeaves(base + r * 100, 32));
+            }
+            bundle.WaitForCompletion();
+            for (std::uint64_t r = 0; r < 16; ++r)
+            {
+                std::uint64_t expected = 0;
+                for (std::uint64_t i = 0; i < 32; ++i) expected += BusyWork(base + r * 100 + i, WorkFor(base + r * 100 + i));
+                ASSERT_EQ(bundle[r], expected) << "iteration " << iteration << " root " << r;
+            }
+        }
+    }
+
+    TEST_F(JobManagerStressTest, NestedAwaitTree)
+    {
+        Watchdog watchdog("NestedAwaitTree");
+        for (int iteration = 0; iteration < 50; ++iteration)
+        {
+            CoroBundle<std::uint64_t> bundle;
+            bundle.Reserve(4);
+            for (std::uint64_t r = 0; r < 4; ++r)
+            {
+                bundle.PushJob(AwaitTree(static_cast<std::uint64_t>(iteration) * 17 + r, 0));
+            }
+            bundle.WaitForCompletion();
+            for (std::uint64_t r = 0; r < 4; ++r)
+            {
+                ASSERT_EQ(bundle[r], ExpectedAwaitTree(static_cast<std::uint64_t>(iteration) * 17 + r, 0));
+            }
+        }
+    }
+
+    // More background tasks than background threads, each awaiting jobs that need background work.
+    // A blocking wait here would occupy every background thread and deadlock.
+    TEST_F(JobManagerStressTest, BackgroundAwaitsBundleNoStarvation)
+    {
+        Watchdog watchdog("BackgroundAwaitsBundleNoStarvation");
+        constexpr std::uint64_t Tasks = 64;
+        for (int iteration = 0; iteration < 20; ++iteration)
+        {
+            CoroBundle<std::uint64_t> bundle;
+            bundle.Reserve(Tasks);
+            for (std::uint64_t t = 0; t < Tasks; ++t)
+            {
+                bundle.PushJob(BackgroundAwaitsJobs(t * 10 + static_cast<std::uint64_t>(iteration)));
+            }
+            bundle.WaitForCompletion();
+            for (std::uint64_t t = 0; t < Tasks; ++t)
+            {
+                std::uint64_t x = t * 10 + static_cast<std::uint64_t>(iteration);
+                std::uint64_t expected = 0;
+                for (std::uint64_t i = 0; i < 4; ++i) expected += Mix(Mix(x + i));
+                ASSERT_EQ(bundle[t], expected);
+            }
+        }
+    }
+
+    TEST_F(JobManagerStressTest, MainTaskAwaitsBundle)
+    {
+        Watchdog watchdog("MainTaskAwaitsBundle");
+        for (int iteration = 0; iteration < 100; ++iteration)
+        {
+            const std::uint64_t base = static_cast<std::uint64_t>(iteration) * 100;
+            CoroBundle<std::uint64_t> bundle;
+            bundle.Reserve(4);
+            for (std::uint64_t r = 0; r < 4; ++r)
+            {
+                bundle.PushJob(MainAwaitsJobs(base + r * 10));
+            }
+            bundle.WaitForCompletion();
+            for (std::uint64_t r = 0; r < 4; ++r)
+            {
+                std::uint64_t expected = 0;
+                for (std::uint64_t i = 0; i < 8; ++i) expected += BusyWork(base + r * 10 + i, WorkFor(base + r * 10 + i));
+                ASSERT_EQ(bundle[r], expected);
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Main-thread parking: WaitForCompletion spins for MainThreadWaitSpinBudget, then sleeps on the
+    // main-thread wake word. These jobs take far longer than the spin budget, so the main thread is
+    // guaranteed to park. A missing wake-up hangs the test and the watchdog aborts it.
+
+    constexpr auto SlowJobDelay = std::chrono::milliseconds(5);
+    static_assert(SlowJobDelay > MainThreadWaitSpinBudget * 10, "slow jobs must outlast the main thread's spin");
+
+    JobCoro<std::uint64_t> SlowJob(std::uint64_t x)
+    {
+        CheckJobContext();
+        std::this_thread::sleep_for(SlowJobDelay);
+        co_return Mix(x);
+    }
+
+    // Sleeps until the main thread has parked, then hops to the main thread. The bundle can't
+    // complete until MainValue runs, so only the queue push's wake-up can get the main thread going.
+    JobCoro<std::uint64_t> SlowJobThenMain(std::uint64_t x)
+    {
+        CheckJobContext();
+        std::this_thread::sleep_for(SlowJobDelay);
+        std::uint64_t value = co_await MainValue(x);
+        CheckJobContext();
+        co_return value;
+    }
+
+    // Woken by the last job's completion (WakeMainThreadBit).
+    TEST_F(JobManagerStressTest, ParkedMainThreadWokenByCompletion)
+    {
+        Watchdog watchdog("ParkedMainThreadWokenByCompletion");
+        for (int iteration = 0; iteration < 20; ++iteration)
+        {
+            const std::uint64_t x = static_cast<std::uint64_t>(iteration);
+            const auto start = std::chrono::steady_clock::now();
+
+            CoroBundle<std::uint64_t> bundle;
+            bundle.Reserve(1);
+            bundle.PushJob(SlowJob(x));
+            bundle.WaitForCompletion();
+
+            EXPECT_GE(std::chrono::steady_clock::now() - start, SlowJobDelay);
+            ASSERT_EQ(bundle[0], Mix(x)) << "iteration " << iteration;
+        }
+    }
+
+    // Several slow jobs finishing at roughly the same time: only the last completion wakes the
+    // main thread, earlier ones must not leave it waiting.
+    TEST_F(JobManagerStressTest, ParkedMainThreadWokenByLastOfManyCompletions)
+    {
+        Watchdog watchdog("ParkedMainThreadWokenByLastOfManyCompletions");
+        constexpr std::uint64_t Jobs = Threading::NumJobThreads * 2;
+        for (int iteration = 0; iteration < 10; ++iteration)
+        {
+            const std::uint64_t base = static_cast<std::uint64_t>(iteration) * 100;
+            CoroBundle<std::uint64_t> bundle;
+            bundle.Reserve(Jobs);
+            for (std::uint64_t i = 0; i < Jobs; ++i)
+            {
+                bundle.PushJob(SlowJob(base + i));
+            }
+            bundle.WaitForCompletion();
+
+            for (std::uint64_t i = 0; i < Jobs; ++i)
+            {
+                ASSERT_EQ(bundle[i], Mix(base + i)) << "iteration " << iteration << " job " << i;
+            }
+        }
+    }
+
+    // Woken by a main-thread queue push while parked on a bundle that isn't finished.
+    TEST_F(JobManagerStressTest, ParkedMainThreadWokenByQueuePush)
+    {
+        Watchdog watchdog("ParkedMainThreadWokenByQueuePush");
+        for (int iteration = 0; iteration < 20; ++iteration)
+        {
+            const std::uint64_t x = static_cast<std::uint64_t>(iteration) * 7;
+
+            CoroBundle<std::uint64_t> bundle;
+            bundle.Reserve(1);
+            bundle.PushJob(SlowJobThenMain(x));
+            bundle.WaitForCompletion();
+
+            ASSERT_EQ(bundle[0], Mix(x)) << "iteration " << iteration;
+        }
+    }
+}
+
+namespace YT
+{
+    // ---------------------------------------------------------------------------------------
+    // RunCoro: detached coroutines own themselves and free their frame on completion.
+    // Every test waits with WaitForDetachedCoroutines() before returning, since the fixture
+    // destroys the job managers between suites.
+
+    std::atomic<int> g_DetachedRan = 0;
+    std::atomic<int> g_DetachedHops = 0;
+    std::atomic<int> g_DetachedParamsAlive = 0;
+
+    // Counts live instances, including the moved-from temporaries at the call site
+    struct DetachedParam
+    {
+        DetachedParam() noexcept { g_DetachedParamsAlive.fetch_add(1); }
+        DetachedParam(const DetachedParam &) noexcept { g_DetachedParamsAlive.fetch_add(1); }
+        DetachedParam(DetachedParam &&) noexcept { g_DetachedParamsAlive.fetch_add(1); }
+        DetachedParam & operator=(const DetachedParam &) = default;
+        DetachedParam & operator=(DetachedParam &&) = default;
+        ~DetachedParam() { g_DetachedParamsAlive.fetch_sub(1); }
+    };
+
+    JobCoro<void> DetachedJob()
+    {
+        CheckJobContext();
+        g_DetachedRan.fetch_add(1);
+        co_return;
+    }
+
+    // Hops main -> job -> back to background, so the frame is resumed on three kinds of thread
+    BackgroundTask<void> DetachedHopper(std::uint64_t x)
+    {
+        CheckBackgroundThread();
+        std::uint64_t a = co_await MainValue(x);
+        CheckBackgroundThread();
+        std::uint64_t b = co_await LeafJob(a);
+        CheckBackgroundThread();
+        if (b == BusyWork(Mix(x), WorkFor(Mix(x))))
+        {
+            g_DetachedHops.fetch_add(1);
+        }
+    }
+
+    // Started from the main thread, a main-thread task runs to completion inside RunCoro
+    MainThreadTask<void> DetachedSynchronousMain()
+    {
+        CheckMainThread();
+        g_DetachedRan.fetch_add(1);
+        co_return;
+    }
+
+    // Parameters are copied into the frame and destroyed only when the frame is destroyed.
+    // (Locals don't work for this: they die when the body finishes, before the final suspend.)
+    JobCoro<void> DetachedWithParam([[maybe_unused]] DetachedParam param, std::uint64_t x)
+    {
+        co_await BackgroundValue(x);
+        g_DetachedRan.fetch_add(1);
+    }
+
+    TEST_F(JobManagerStressTest, RunCoroJobs)
+    {
+        Watchdog watchdog("RunCoroJobs");
+        g_DetachedRan = 0;
+
+        constexpr int Count = 100;
+        for (int i = 0; i < Count; ++i)
+        {
+            RunCoro(DetachedJob());
+        }
+        WaitForDetachedCoroutines();
+
+        EXPECT_EQ(g_DetachedRan.load(), Count);
+    }
+
+    TEST_F(JobManagerStressTest, RunCoroHopsBetweenContexts)
+    {
+        Watchdog watchdog("RunCoroHopsBetweenContexts");
+        g_DetachedHops = 0;
+
+        constexpr int Count = 200;
+        for (int i = 0; i < Count; ++i)
+        {
+            RunCoro(DetachedHopper(static_cast<std::uint64_t>(i)));
+        }
+        WaitForDetachedCoroutines();
+
+        EXPECT_EQ(g_DetachedHops.load(), Count);
+    }
+
+    // The holder is deleted before RunCoro returns, so nothing may touch it after resuming
+    TEST_F(JobManagerStressTest, RunCoroCompletesSynchronously)
+    {
+        Watchdog watchdog("RunCoroCompletesSynchronously");
+        g_DetachedRan = 0;
+
+        constexpr int Count = 50;
+        for (int i = 0; i < Count; ++i)
+        {
+            RunCoro(DetachedSynchronousMain());
+            EXPECT_EQ(g_DetachedRan.load(), i + 1) << "a main task started from main should finish inside RunCoro";
+        }
+        WaitForDetachedCoroutines();
+    }
+
+    TEST_F(JobManagerStressTest, RunCoroDestroysFrame)
+    {
+        Watchdog watchdog("RunCoroDestroysFrame");
+        g_DetachedRan = 0;
+        g_DetachedParamsAlive = 0;
+
+        constexpr int Count = 100;
+        for (int i = 0; i < Count; ++i)
+        {
+            RunCoro(DetachedWithParam(DetachedParam{}, static_cast<std::uint64_t>(i)));
+        }
+        WaitForDetachedCoroutines();
+
+        EXPECT_EQ(g_DetachedRan.load(), Count);
+        EXPECT_EQ(g_DetachedParamsAlive.load(), 0) << "detached coroutine frames were not destroyed";
     }
 }

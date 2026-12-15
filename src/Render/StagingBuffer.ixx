@@ -8,6 +8,7 @@ import std;
 import vulkan;
 
 import :Types;
+import :RenderTypes;
 
 namespace YT
 {
@@ -15,12 +16,19 @@ namespace YT
     {
     public:
 
-        StagingBuffer(vk::UniqueDevice & device, vma::UniqueAllocator & allocator, std::size_t buffer_size)
+        StagingBuffer(vk::Device device, vma::Allocator allocator, std::size_t buffer_size)
             : m_Device(device), m_Allocator(allocator), m_AllocationSize(buffer_size)
         {
             vk::BufferCreateInfo buffer_create_info;
             buffer_create_info.size = buffer_size;
             buffer_create_info.usage = vk::BufferUsageFlagBits::eTransferSrc;
+
+            if (GGraphicsQueueIndex != GTransferQueueIndex)
+            {
+                std::array queue_families = { GGraphicsQueueIndex, GTransferQueueIndex };
+                buffer_create_info.sharingMode = vk::SharingMode::eConcurrent;
+                buffer_create_info.setQueueFamilyIndices(queue_families);
+            }
 
             vma::AllocationCreateInfo allocation_create_info;
             allocation_create_info.flags = vma::AllocationCreateFlagBits::eMapped |
@@ -28,28 +36,39 @@ namespace YT
             allocation_create_info.usage = vma::MemoryUsage::eAutoPreferHost;
 
             auto [allocation, buffer] =
-                allocator->createBufferUnique(buffer_create_info, allocation_create_info);
+                allocator.createBufferUnique(buffer_create_info, allocation_create_info);
 
             m_Buffer = std::move(buffer);
             m_Allocation = std::move(allocation);
         }
 
-        StagingBuffer(vk::UniqueDevice & device, vma::UniqueAllocator & allocator, const Span<const std::byte> & data)
+        StagingBuffer(vk::Device device, vma::Allocator allocator, const Span<const std::byte> & data)
             : StagingBuffer{device, allocator, data.size()}
         {
-            auto buffer_data = Lock();
-
-            std::memcpy(buffer_data.data(), data.data(), data.size());
-            m_Size = data.size();
-
+            if (Lock())
+            {
+                std::memcpy(m_LockedPtr, data.data(), data.size());
+                m_Size = data.size();
+            }
+            else
+            {
+                throw Exception("StagingBuffer::StagingBuffer(): Failed to lock");
+            }
             Unlock();
         }
 
         StagingBuffer(const StagingBuffer&) = delete;
         StagingBuffer(StagingBuffer&&) noexcept = default;
         StagingBuffer& operator=(const StagingBuffer&) = delete;
-        StagingBuffer& operator=(StagingBuffer&&) noexcept = delete;
-        ~StagingBuffer() noexcept = default;
+        StagingBuffer& operator=(StagingBuffer&&) noexcept = default;
+
+        ~StagingBuffer() noexcept
+        {
+            if (m_Buffer.get() && m_IsLocked)
+            {
+                Unlock();
+            }
+        }
 
         [[nodiscard]] vk::Buffer GetBuffer() const noexcept
         {
@@ -66,9 +85,29 @@ namespace YT
             return m_Size;
         }
 
-        [[nodiscard]] bool CanFitAllocation(std::size_t size) const noexcept
+        [[nodiscard]] static std::uint64_t GetAlignedSize(std::size_t current_offset, std::size_t size, std::size_t alignment) noexcept
         {
-            return m_AllocationSize - m_Size >= size;
+            contract_assert(std::has_single_bit(alignment)); // make sure we're a power of 2
+
+            std::uint64_t offset = current_offset;
+            std::uint64_t align_slack = offset & (alignment - 1);
+            if (align_slack != 0)
+            {
+                offset -= align_slack;
+                offset += alignment;
+            }
+
+            return offset + size;
+        }
+
+        [[nodiscard]] static std::uint64_t GetAlignedOffset(std::size_t current_offset, std::size_t alignment) noexcept
+        {
+            return GetAlignedSize(current_offset, 0, alignment);
+        }
+
+        [[nodiscard]] bool CanFitAllocation(std::size_t size, std::size_t alignment = 4) const noexcept
+        {
+            return GetAlignedSize(m_Size, size, alignment) <= m_AllocationSize;
         }
 
         [[nodiscard]] bool IsLocked() const noexcept
@@ -148,51 +187,72 @@ namespace YT
             return true;
         }
 
-        Span<const std::byte> Reserve(std::size_t size) noexcept
+        MaybeInvalid<StagingBufferAllocation> Reserve(std::size_t size, std::size_t alignment = 4) noexcept
         {
-            if (m_Size + size > m_AllocationSize)
+            if (!CanFitAllocation(size, alignment))
             {
                 return {};
             }
 
             if (!m_IsLocked)
             {
-                Lock();
+                if (!Lock())
+                {
+                    return {};
+                }
             }
 
-            Span<const std::byte> data { m_LockedPtr + m_Size, size };
-            m_Size += size;
-            return data;
+            std::uint64_t offset = GetAlignedOffset(m_Size, alignment);
+
+            Span data { m_LockedPtr + offset, size };
+            m_Size = offset + size;
+            return StagingBufferAllocation{
+                .m_Buffer = m_Buffer.get(),
+                .m_Offset = offset,
+                .m_Data = data
+                };
         }
 
-        Span<std::byte> Lock()
+        void Reset() noexcept
+        {
+            m_Size = 0;
+        }
+
+        bool Lock()
         {
             contract_assert(!m_IsLocked);
 
-            auto * ptr = static_cast<std::byte *>(m_Allocator->mapMemory(m_Allocation.get()));
-            m_LockedPtr = ptr;
-
-            if (!ptr)
+            try
             {
-                throw Exception("Could not map allocation memory");
+                auto * ptr = static_cast<std::byte *>(m_Allocator.mapMemory(m_Allocation.get()));
+                if (!ptr)
+                {
+                    return false;
+                }
+
+                m_LockedPtr = ptr;
+            }
+            catch (...)
+            {
+                return false;
             }
 
             m_IsLocked = true;
-            return { ptr, m_AllocationSize };
+            return true;
         }
 
         void Unlock()
         {
             contract_assert(m_IsLocked);
-            m_Allocator->unmapMemory(m_Allocation.get());
+            m_Allocator.unmapMemory(m_Allocation.get());
             m_IsLocked = false;
             m_LockedPtr = nullptr;
         }
 
     private:
 
-        vk::UniqueDevice & m_Device;
-        vma::UniqueAllocator & m_Allocator;
+        vk::Device m_Device;
+        vma::Allocator m_Allocator;
         vma::UniqueBuffer m_Buffer;
         vma::UniqueAllocation m_Allocation;
         std::size_t m_AllocationSize =  0;

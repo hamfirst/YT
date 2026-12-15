@@ -48,7 +48,7 @@ namespace YT
         return false;
     }
 
-    QuadRender::QuadRender(const ApplicationInitInfo & init_info)
+    QuadRender::QuadRender([[maybe_unused]] const ApplicationInitInfo & init_info)
     {
         RegisterShaderType<QuadRenderData>();
         m_QuadBufferTypeId = RegisterShaderBufferStruct<QuadData>(64 * 1024);

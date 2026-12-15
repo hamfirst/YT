@@ -12,7 +12,7 @@ namespace YT
     {
     public:
 
-        static constexpr std::size_t NumThreads = Threading::NumFileMapperThreads;
+        static constexpr std::size_t NumThreads = Threading::NumBackgroundThreads;
 
         static bool CreateBackgroundTaskManager() noexcept;
 
@@ -27,7 +27,7 @@ namespace YT
 
     private:
 
-        void ThreadMain();
+        void ThreadMain(int index) noexcept;
 
     private:
 

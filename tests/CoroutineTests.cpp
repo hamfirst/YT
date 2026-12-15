@@ -106,11 +106,16 @@ namespace YT
 
             int m_Value = 0;
 
+            // The full set of special members is kept so the type behaves like a real value type,
+            // even though not every test exercises all of them.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
             explicit Tracked(int value) noexcept : m_Value(value) { s_Live.fetch_add(1, std::memory_order_relaxed); }
             Tracked(const Tracked & rhs) noexcept : m_Value(rhs.m_Value) { s_Live.fetch_add(1, std::memory_order_relaxed); }
             Tracked(Tracked && rhs) noexcept : m_Value(rhs.m_Value) { rhs.m_Value = -1; s_Live.fetch_add(1, std::memory_order_relaxed); }
             Tracked & operator=(const Tracked & rhs) noexcept { m_Value = rhs.m_Value; return *this; }
             Tracked & operator=(Tracked && rhs) noexcept { m_Value = rhs.m_Value; rhs.m_Value = -1; return *this; }
+#pragma GCC diagnostic pop
             ~Tracked() { s_Live.fetch_sub(1, std::memory_order_relaxed); }
         };
 

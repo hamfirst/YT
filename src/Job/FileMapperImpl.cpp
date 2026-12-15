@@ -17,6 +17,7 @@ import :MultiProducerMultiConsumer;
 import :MultiProducerSingleConsumer;
 import :Coroutine;
 import :Wait;
+import :ThreadHelpers;
 
 namespace YT
 {
@@ -201,10 +202,12 @@ namespace YT
         }
     }
 
-    void FileMapper::RunThread(int thread_index) noexcept
+    void FileMapper::RunThread([[maybe_unused]] int thread_index) noexcept
     {
         MakeThreadLocalCoroutineAllocator();
         SetCurrentThreadContext(ThreadContextType::FileMapper);
+        SetCurrentThreadPriority(ThreadPriority::Normal);
+        SetCurrentThreadName(String("YTFileMap") + std::to_string(thread_index));
 
         while (m_Running)
         {

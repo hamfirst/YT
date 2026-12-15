@@ -23,10 +23,11 @@ import :Coroutine;
 import :JobManager;
 import :BackgroundTaskManager;
 import :FileMapper;
-import :WorkerThreadQueue;
+import :MainThreadQueue;
+import :BackgroundThreadQueue;
 import :WorkerThread;
 
-// Tests for the thread-backed services other than the job system: WorkerThreadQueue,
+// Tests for the thread-backed services other than the job system: MainThreadQueue, BackgroundThreadQueue,
 // BackgroundTaskManager, FileMapper (callback API + SyncAll) and Wait.
 
 namespace YT
@@ -78,13 +79,32 @@ namespace YT
     }
 
     // ---------------------------------------------------------------------------------------------
-    // WorkerThreadQueue (a Main-context queue never signals the BackgroundTaskManager, so these
-    // tests don't need any services running)
+    // MainThreadQueue / BackgroundThreadQueue (neither signals the BackgroundTaskManager here, so
+    // these tests don't need any services running)
 
-    TEST(WorkerThreadQueueTest, ExecutesInFifoOrderAndCounts)
+    // Only the main thread may drain a MainThreadQueue, so run these as the main thread and restore
+    // whatever context the gtest thread had before.
+    class MainThreadQueueTest : public ::testing::Test
     {
-        WorkerThreadQueue queue(ThreadContextType::Main);
-        EXPECT_EQ(queue.GetThreadContextType(), ThreadContextType::Main);
+    protected:
+        void SetUp() override
+        {
+            m_PreviousContext = GetCurrentThreadContext();
+            SetCurrentThreadContext(ThreadContextType::Main);
+        }
+
+        void TearDown() override
+        {
+            SetCurrentThreadContext(m_PreviousContext);
+        }
+
+    private:
+        ThreadContextType m_PreviousContext = ThreadContextType::Unknown;
+    };
+
+    TEST_F(MainThreadQueueTest, ExecutesInFifoOrderAndCounts)
+    {
+        MainThreadQueue queue;
         EXPECT_EQ(queue.TryExecuteWork(), 0);
 
         std::vector<int> order;
@@ -98,9 +118,9 @@ namespace YT
         EXPECT_EQ(queue.TryExecuteWork(), 0);
     }
 
-    TEST(WorkerThreadQueueTest, WorkPushedDuringExecutionAlsoRuns)
+    TEST_F(MainThreadQueueTest, WorkPushedDuringExecutionAlsoRuns)
     {
-        WorkerThreadQueue queue(ThreadContextType::Main);
+        MainThreadQueue queue;
         int ran = 0;
         queue.PushWork([&] { ++ran; queue.PushWork([&] { ++ran; }); });
 
@@ -110,12 +130,12 @@ namespace YT
         EXPECT_EQ(executed, 2);
     }
 
-    // The queue's mutex is recursive so a work item can drain the queue again (nested waits).
-    TEST(WorkerThreadQueueTest, ReentrantExecuteFromWorkItem)
+    // A work item can drain the queue again from a nested wait (re-entrant, no lock involved).
+    TEST_F(MainThreadQueueTest, ReentrantExecuteFromWorkItem)
     {
         Watchdog watchdog("ReentrantExecuteFromWorkItem");
 
-        WorkerThreadQueue queue(ThreadContextType::Main);
+        MainThreadQueue queue;
         int inner_ran = 0;
         int nested_count = -1;
         queue.PushWork([&]
@@ -129,7 +149,7 @@ namespace YT
         EXPECT_EQ(nested_count, 1);
     }
 
-    TEST(WorkerThreadQueueTest, ConcurrentProducersAndConsumersRunEachItemOnce)
+    TEST(BackgroundThreadQueueTest, ConcurrentProducersAndConsumersRunEachItemOnce)
     {
         Watchdog watchdog("ConcurrentProducersAndConsumersRunEachItemOnce");
 
@@ -137,7 +157,7 @@ namespace YT
         constexpr int PerProducer = 5000;
         constexpr int Total = Producers * PerProducer;
 
-        WorkerThreadQueue queue(ThreadContextType::Main);
+        BackgroundThreadQueue queue(ThreadContextType::Main);
         std::vector<std::atomic<int>> seen(Total);
         std::atomic<int> executed = 0;
         std::atomic<bool> producing = true;

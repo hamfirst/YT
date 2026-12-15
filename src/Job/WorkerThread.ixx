@@ -3,10 +3,11 @@ module;
 
 export module YT:WorkerThread;
 
-import :WorkerThreadQueue;
+import :MainThreadQueue;
+import :BackgroundThreadQueue;
 
 namespace YT
 {
-    WorkerThreadQueue g_MainThreadQueue(ThreadContextType::Main);
-    WorkerThreadQueue g_FreeTypeThreadQueue(ThreadContextType::FreeType);
+    MainThreadQueue g_MainThreadQueue;
+    BackgroundThreadQueue g_FreeTypeThreadQueue(ThreadContextType::FreeType);
 }

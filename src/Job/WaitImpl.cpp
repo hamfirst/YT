@@ -53,7 +53,7 @@ namespace YT
     __attribute__((target("waitpkg")))
     void WaitIntel(std::uint32_t timeout)
     {
-        _umwait(0, timeout);
+        _umwait(0, __rdtsc() + timeout);
     }
 
     __attribute__((target("mwaitx")))

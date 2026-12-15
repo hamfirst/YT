@@ -9,11 +9,14 @@ import :JobManager;
 import :BackgroundTaskManager;
 import :FileMapper;
 import :WorkerThread;
+import :FixedBlockAllocator;
 
 namespace YT
 {
     thread_local ThreadContextType g_ThreadContextType = ThreadContextType::Unknown;
     thread_local std::coroutine_handle<> g_SynchronousCoroutineHandle = {};
+
+    std::atomic_uint32_t g_DetachedCoroCount = 0;
 
     static constexpr std::size_t MaxCoroAllocSize = 128;
     ThreadCachedFixedBlockAllocator<std::uint64_t[MaxCoroAllocSize / 8], 4096, 65536> g_CoroAllocator;
@@ -28,7 +31,7 @@ namespace YT
         g_ThreadContextType = context;
     }
 
-    void * AllocateCoroutine(std::size_t size, std::align_val_t alignment) noexcept
+    void * AllocateCoroutine(std::size_t size, [[maybe_unused]] std::align_val_t alignment) noexcept
     {
         void * p;
         if (size <= MaxCoroAllocSize)
@@ -53,12 +56,29 @@ namespace YT
         std::free(ptr);
     }
 
-    void RunMainThreadJobsIfNeeded() noexcept
+    bool RunMainThreadJobsIfNeeded() noexcept
     {
-        if (GetCurrentThreadContext() == ThreadContextType::Main)
-        {
-            g_MainThreadQueue.TryExecuteWork();
-        }
+        return g_MainThreadQueue.TryExecuteWork() > 0;
+    }
+
+    std::atomic_uint32_t & GetMainThreadWakeWord() noexcept
+    {
+        return g_MainThreadQueue.GetWakeWord();
+    }
+
+    void SetMainThreadWaiting(bool is_waiting) noexcept
+    {
+        g_MainThreadQueue.SetWaiting(is_waiting);
+    }
+
+    bool IsMainThreadQueueEmpty() noexcept
+    {
+        return g_MainThreadQueue.IsEmpty();
+    }
+
+    void WakeMainThread() noexcept
+    {
+        g_MainThreadQueue.WakeWaiter();
     }
 
     void MakeThreadLocalCoroutineAllocator() noexcept
@@ -80,19 +100,22 @@ namespace YT
         }
     }
 
-    void StartJobManager() noexcept
+    void DetachAndRunCoroutine(CoroBase && coro) noexcept
     {
-        g_JobManager->PrepareToRunJobs();
+        CoroBase * new_coro = new CoroBase(std::move(coro));
+        new_coro->m_Detached = true;
+        g_DetachedCoroCount.fetch_add(1, std::memory_order_relaxed);
+        new_coro->ScheduleForward();
     }
 
-    void StopJobManager() noexcept
+    void WaitForDetachedCoroutines() noexcept
     {
-        g_JobManager->StopRunningJobs();
-    }
-
-    void RunJobManagerForCurrentThread() noexcept
-    {
-        g_JobManager->RunCurrentThreadJobs();
+        contract_assert(GetCurrentThreadContext() == ThreadContextType::Main);
+        while (g_DetachedCoroCount.load(std::memory_order_acquire) != 0)
+        {
+            RunMainThreadJobsIfNeeded();
+            std::this_thread::yield();
+        }
     }
 
     CoroBase::CoroBase(CoroBase && rhs) noexcept
@@ -101,7 +124,6 @@ namespace YT
         , m_ReturnHandle(std::exchange(rhs.m_ReturnHandle, {}))
         , m_ReturnType(std::exchange(rhs.m_ReturnType, ThreadContextType::Unknown))
         , m_IncrementCounters(std::exchange(rhs.m_IncrementCounters, nullptr))
-        , m_OwningThread(std::exchange(rhs.m_OwningThread, std::thread::id{}))
         , m_Mutex(std::exchange(rhs.m_Mutex, nullptr))
         , m_Promise(std::exchange(rhs.m_Promise, nullptr))
         , m_ResultPtr(std::exchange(rhs.m_ResultPtr, nullptr))
@@ -111,9 +133,11 @@ namespace YT
         // Bit-fields cannot bind to `std::exchange` reference parameters.
         m_Started = rhs.m_Started;
         m_Complete = rhs.m_Complete;
+        m_Detached = rhs.m_Detached;
         m_HasReturnValue = rhs.m_HasReturnValue;
         rhs.m_Started = false;
         rhs.m_Complete = false;
+        rhs.m_Detached = false;
         rhs.m_HasReturnValue = false;
 
         if (m_PromiseCoroPtr)
@@ -138,7 +162,6 @@ namespace YT
             m_ReturnHandle = std::exchange(rhs.m_ReturnHandle, {});
             m_ReturnType = std::exchange(rhs.m_ReturnType, ThreadContextType::Unknown);
             m_IncrementCounters = std::exchange(rhs.m_IncrementCounters, nullptr);
-            m_OwningThread = std::exchange(rhs.m_OwningThread, std::thread::id{});
             m_Mutex = std::exchange(rhs.m_Mutex, nullptr);
             m_Promise = std::exchange(rhs.m_Promise, nullptr);
             m_ResultPtr = std::exchange(rhs.m_ResultPtr, nullptr);
@@ -146,9 +169,11 @@ namespace YT
             // Bit-fields cannot bind to `std::exchange` reference parameters.
             m_Started = rhs.m_Started;
             m_Complete = rhs.m_Complete;
+            m_Detached = rhs.m_Detached;
             m_HasReturnValue = rhs.m_HasReturnValue;
             rhs.m_Started = false;
             rhs.m_Complete = false;
+            rhs.m_Detached = false;
             rhs.m_HasReturnValue = false;
 
             if (m_PromiseCoroPtr)
@@ -171,7 +196,6 @@ namespace YT
     void CoroBase::RunFromList(JobCompletionTrackingInfo * tracking_block) noexcept
     {
         m_IncrementCounters = tracking_block;
-        m_OwningThread = std::this_thread::get_id();
 
         ScheduleForward();
     }
@@ -218,7 +242,9 @@ namespace YT
     {
         auto mutex = m_Mutex;
         auto counters = m_IncrementCounters;
-        auto owning_thread = m_OwningThread;
+        bool detached = m_Detached;
+
+        CoroBase * p_this = this;
 
         ScheduleBackward();
 
@@ -231,14 +257,27 @@ namespace YT
 
         if (counters)
         {
-            if (owning_thread == std::this_thread::get_id())
+            std::uint32_t prev_value = counters->m_RemainingJobs.fetch_sub(1, std::memory_order_acq_rel);
+
+            if ((prev_value & JobCompletionTrackingInfo::CountMask) == 1)
             {
-                counters->m_LocalCount++;
+                if(prev_value & JobCompletionTrackingInfo::ResumeContinuationBit)
+                {
+                    counters->m_Continuation->Schedule(
+                        counters->m_Continuation->m_ReturnType,
+                        counters->m_Continuation->m_ReturnHandle, false);
+                }
+                else if (prev_value & JobCompletionTrackingInfo::WakeMainThreadBit)
+                {
+                    WakeMainThread();
+                }
             }
-            else
-            {
-                counters->m_RemoteCount.fetch_add(1, std::memory_order_release);
-            }
+        }
+
+        if (detached)
+        {
+            delete p_this;
+            g_DetachedCoroCount.fetch_sub(1, std::memory_order_release);
         }
     }
 

@@ -282,7 +282,7 @@ TEST_F(BlockTableTest, VisitAllHandles)
     }
 
     std::atomic<int> visit_count{0};
-    table.VisitAllHandles([&visit_count](BlockTableHandle handle)
+    table.VisitAllHandles([&visit_count]([[maybe_unused]] BlockTableHandle handle)
     {
         visit_count++;
     });

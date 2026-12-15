@@ -16,12 +16,18 @@ namespace YT
     void * AllocateCoroutine(std::size_t size, std::align_val_t alignment) noexcept;
     void FreeCoroutine(void * ptr, std::size_t size) noexcept;
 
-    void RunMainThreadJobsIfNeeded() noexcept;
+    bool RunMainThreadJobsIfNeeded() noexcept;
+    std::atomic_uint32_t & GetMainThreadWakeWord() noexcept;
+    void SetMainThreadWaiting(bool is_waiting) noexcept;
+    bool IsMainThreadQueueEmpty() noexcept;
+    void WakeMainThread() noexcept;
+
     void ExecuteSynchronousCoroutineIfNeeded() noexcept;
 
-    void StartJobManager() noexcept;
-    void StopJobManager() noexcept;
-    void RunJobManagerForCurrentThread() noexcept;
+    void DetachAndRunCoroutine(CoroBase && coro) noexcept;
+    void WaitForDetachedCoroutines() noexcept;
+
+    constexpr std::chrono::steady_clock::duration MainThreadWaitSpinBudget = std::chrono::microseconds(200);
 
     export template <typename ReturnType>
     struct ReturnStorage
@@ -75,18 +81,23 @@ namespace YT
         template <typename CoroType>
         friend struct CoroFinalAwaiter;
 
+        template <typename ReturnType>
+        friend class CoroBundleAwaiter;
+
+        friend void DetachAndRunCoroutine(CoroBase &&) noexcept;
+
         std::coroutine_handle<> m_CoroutineHandle = {};
         ThreadContextType m_CoroutineType = {};
         std::coroutine_handle<> m_ReturnHandle = {};
         ThreadContextType m_ReturnType = {};
         JobCompletionTrackingInfo * m_IncrementCounters = nullptr;
-        std::thread::id m_OwningThread = {};
         BinarySemaphore * m_Mutex = nullptr;
         void * m_Promise = nullptr;
         void * m_ResultPtr = nullptr;
         CoroBase ** m_PromiseCoroPtr = nullptr;
         bool m_Started : 1 = false;
         bool m_Complete : 1 = false;
+        bool m_Detached : 1 = false;
         bool m_HasReturnValue : 1 = false;
     };
 
@@ -115,7 +126,7 @@ namespace YT
     {
     public:
 
-        static_assert(ThreadType != ThreadContextType::Unknown, "ThreadType must be ThreadContextType::Unknown");
+        static_assert(ThreadType != ThreadContextType::Unknown, "ThreadType must not be ThreadContextType::Unknown");
 
         struct promise_type
         {
@@ -219,7 +230,7 @@ namespace YT
     {
     public:
 
-        static_assert(ThreadType != ThreadContextType::Unknown, "ThreadType must be ThreadContextType::Unknown");
+        static_assert(ThreadType != ThreadContextType::Unknown, "ThreadType must not be ThreadContextType::Unknown");
 
         struct promise_type
         {
@@ -285,7 +296,15 @@ namespace YT
     {
     public:
 
-        CoroBundle() = default;
+        // A bundle belongs to the thread that creates it: only that thread may reserve, push and wait.
+        // Don't co_await between creating a bundle and waiting on it, since the coroutine could resume
+        // on a different thread.
+        CoroBundle() noexcept
+            : m_OwnerThread(std::this_thread::get_id())
+        {
+
+        }
+
         CoroBundle(const CoroBundle &) = delete;
         CoroBundle(CoroBundle &&) = delete;
         CoroBundle & operator=(const CoroBundle &) = delete;
@@ -298,6 +317,9 @@ namespace YT
 
         void Reserve(std::size_t count)
         {
+            contract_assert(std::this_thread::get_id() == m_OwnerThread);
+            contract_assert(!m_Waiting && !m_Completed);
+
             m_OwnedJobs.reserve(count);
         }
 
@@ -310,63 +332,74 @@ namespace YT
         template <ThreadContextType ThreadType>
         void PushJob(Coro<ReturnType, ThreadType> && coro) noexcept
         {
-            if constexpr (ThreadType == ThreadContextType::Job)
-            {
-                if (m_ContainsJobWork == false)
-                {
-                    m_ContainsJobWork = true;
-                    StartJobManager();
-                }
-            }
+            // Only the owner may add jobs, and never once it has started waiting: the completion count
+            // must only be able to go down while the owner waits.
+            contract_assert(std::this_thread::get_id() == m_OwnerThread);
+            contract_assert(!m_Waiting && !m_Completed);
 
             // We have to pre-reserve the entire array so we have stable pointers
             contract_assert(m_OwnedJobs.size() < m_OwnedJobs.capacity());
 
-            m_Target++;
+            std::uint32_t prev_count = m_Counters.m_RemainingJobs.fetch_add(1, std::memory_order_relaxed);
+            contract_assert((prev_count & JobCompletionTrackingInfo::CountMask) < JobCompletionTrackingInfo::CountMask);
             CoroBase & list_coro = m_OwnedJobs.emplace_back(std::forward<CoroBase>(coro));
             list_coro.RunFromList(&m_Counters);
         }
 
         /**
          * @brief Waits for all jobs in the list to complete.
-         *
-         * Blocks until the completion counter reaches the target value.
          */
         void WaitForCompletion() noexcept
         {
-            contract_assert(m_Completed == false);
+            contract_assert(GetCurrentThreadContext() == ThreadContextType::Main);
+            contract_assert(std::this_thread::get_id() == m_OwnerThread);
+            contract_assert(!m_Waiting && !m_Completed);
 
             if (m_OwnedJobs.empty())
             {
                 return;
             }
 
-            while (true)
+            m_Waiting = true;
+            const auto spin_deadline = std::chrono::steady_clock::now() + MainThreadWaitSpinBudget;
+
+            while (!IsComplete())
             {
-                RunMainThreadJobsIfNeeded();
-
-                MonitorAddr(&m_Counters.m_RemoteCount);
-
-                if (m_Counters.m_LocalCount + m_Counters.m_RemoteCount >= m_Target)
+                if (RunMainThreadJobsIfNeeded())
                 {
-                    break;
+                    continue;
                 }
 
-                if (m_ContainsJobWork)
+                std::atomic_uint32_t & wake = GetMainThreadWakeWord();
+                std::uint32_t seen = wake.load(std::memory_order_acquire);
+                std::uint32_t remaining = m_Counters.SetWakeMainThreadBit();
+                SetMainThreadWaiting(true);
+
+                std::atomic_thread_fence(std::memory_order_seq_cst);
+                if ((remaining & JobCompletionTrackingInfo::CountMask) != 0 && IsMainThreadQueueEmpty())
                 {
-                    RunJobManagerForCurrentThread();
+                    while (wake.load(std::memory_order_acquire) == seen &&
+                        std::chrono::steady_clock::now() < spin_deadline)
+                    {
+                        MonitorAddr(&wake);
+
+                        if (wake.load(std::memory_order_acquire) != seen)
+                        {
+                            break;
+                        }
+
+                        static constexpr std::uint32_t MainThreadMonitorCycles = 150000;
+                        WaitForAddr(MainThreadMonitorCycles);
+                    }
+
+                    wake.wait(seen, std::memory_order_acquire);
                 }
-                else
-                {
-                    WaitForAddr(150000);
-                }
+
+                m_Counters.ClearWakeMainThreadBit();
+                SetMainThreadWaiting(false);
             }
 
-            if (m_ContainsJobWork)
-            {
-                StopJobManager();
-            }
-
+            m_Waiting = false;
             m_Completed = true;
         }
 
@@ -389,13 +422,74 @@ namespace YT
             return *static_cast<const ReturnType *>(m_OwnedJobs[index].GetResultPtr());
         }
 
+        bool IsComplete() const noexcept
+        {
+            return (m_Counters.m_RemainingJobs.load(std::memory_order_acquire) &
+                    JobCompletionTrackingInfo::CountMask) == 0;
+        }
+
+        CoroBundleAwaiter<ReturnType> operator co_await() noexcept
+        {
+            contract_assert(std::this_thread::get_id() == m_OwnerThread);
+            contract_assert(!m_Waiting && !m_Completed);
+            m_Waiting = true;
+            return CoroBundleAwaiter<ReturnType>(*this);
+        }
+
     private:
+        friend class CoroBundleAwaiter<ReturnType>;
+
         Vector<CoroBase> m_OwnedJobs;
         JobCompletionTrackingInfo m_Counters;
-        int m_Target = 0;
-
-        bool m_ContainsJobWork = false;
+        std::thread::id m_OwnerThread;   // only touched by the owner, so these need no synchronization
+        bool m_Waiting = false;
         bool m_Completed = false;
+
+        CoroBase m_ContinuationCoro;
+    };
+
+    template <typename ReturnType>
+    class CoroBundleAwaiter
+    {
+    public:
+        explicit CoroBundleAwaiter(CoroBundle<ReturnType> & coro_bundle) noexcept
+            : m_Bundle(coro_bundle)
+        {
+
+        }
+
+        bool await_ready() const noexcept
+        {
+            return (m_Bundle.m_Counters.m_RemainingJobs.load(std::memory_order_acquire) & JobCompletionTrackingInfo::CountMask) == 0;
+        }
+
+        bool await_suspend(std::coroutine_handle<> coroutine_handle) const noexcept
+        {
+            m_Bundle.m_ContinuationCoro.m_ReturnHandle = coroutine_handle;
+            m_Bundle.m_ContinuationCoro.m_ReturnType = GetCurrentThreadContext();
+            m_Bundle.m_ContinuationCoro.m_Complete = true;
+
+            m_Bundle.m_Counters.m_Continuation = &m_Bundle.m_ContinuationCoro;
+
+            std::uint32_t prev_val = m_Bundle.m_Counters.SetResumeContinuationBit();
+
+            if ((prev_val & JobCompletionTrackingInfo::CountMask) == 0)
+            {
+                m_Bundle.m_Counters.ClearResumeContinuationBit();
+                return false;
+            }
+
+            return true;
+        }
+
+        void await_resume() const noexcept
+        {
+            m_Bundle.m_Completed = true;
+            m_Bundle.m_Waiting = false;
+        }
+
+    private:
+        CoroBundle<ReturnType> & m_Bundle;
     };
 
     export template <typename ReturnType = void>
@@ -409,5 +503,32 @@ namespace YT
 
     export template <typename ReturnType = void>
     using FreeTypeTask = Coro<ReturnType, ThreadContextType::FreeType>;
+
+    consteval bool CoroHasNoOwnDataMembers(std::meta::info type)
+    {
+        return std::meta::nonstatic_data_members_of(type, std::meta::access_context::unchecked()).empty();
+    }
+
+    consteval bool CoroHasNoUserProvidedSpecialMembers(std::meta::info type)
+    {
+        for (std::meta::info member : std::meta::members_of(type, std::meta::access_context::unchecked()))
+        {
+            if ((std::meta::is_destructor(member) || std::meta::is_move_constructor(member) ||
+                 std::meta::is_move_assignment(member)) && std::meta::is_user_provided(member))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    export template <ThreadContextType Type>
+    void RunCoro(Coro<void, Type> && coro)
+    {
+        // Make sure we can do a slicing move from the coro type into a CoroBase
+        static_assert(CoroHasNoOwnDataMembers(^^Coro<void, Type>));
+        static_assert(CoroHasNoUserProvidedSpecialMembers(^^Coro<void, Type>));
+        DetachAndRunCoroutine(std::move(coro));
+    }
 }
 

@@ -28,7 +28,7 @@ namespace YT
     struct PSO
     {
         PSOCreateInfo m_CreateInfo;
-        Vector<PSOVariant> m_Variants;
+        Vector<PSOVariant> m_Variants = {};
     };
 
     using PSOTable = BlockTable<PSO>;

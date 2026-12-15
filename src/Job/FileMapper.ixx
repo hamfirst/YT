@@ -77,9 +77,9 @@ namespace YT
         struct InputData
         {
             CoroBase * m_Coro = nullptr;
-            String m_FileName;
+            String m_FileName = {};
             bool m_CallbackInThread = false;
-            Function<void(MappedFile &&)> m_Callback;
+            Function<void(MappedFile &&)> m_Callback = {};
         };
 
         MultiProducerMultiConsumer<InputData, 1024> m_InputQueue;
