@@ -1,6 +1,7 @@
 module;
 
 #include <gtest/gtest.h>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -966,5 +967,387 @@ namespace YT
 
         EXPECT_EQ(g_DetachedRan.load(), Count);
         EXPECT_EQ(g_DetachedParamsAlive.load(), 0) << "detached coroutine frames were not destroyed";
+    }
+}
+
+namespace YT
+{
+    // ---------------------------------------------------------------------------------------
+    // CoroCounter: detached void jobs tracked by a shared count, waited on by blocking the main
+    // thread or by co_await. Jobs free their own frames slightly *after* the count drops, so tests
+    // that check frame destruction call WaitForDetachedCoroutines() first.
+
+    std::atomic<int> g_CounterRan = 0;
+    std::atomic<int> g_CounterParamsAlive = 0;
+
+    struct CounterParam
+    {
+        CounterParam() noexcept { g_CounterParamsAlive.fetch_add(1); }
+        CounterParam(const CounterParam &) noexcept { g_CounterParamsAlive.fetch_add(1); }
+        CounterParam(CounterParam &&) noexcept { g_CounterParamsAlive.fetch_add(1); }
+        CounterParam & operator=(const CounterParam &) = default;
+        CounterParam & operator=(CounterParam &&) = default;
+        ~CounterParam() { g_CounterParamsAlive.fetch_sub(1); }
+    };
+
+    JobCoro<void> CounterJob()
+    {
+        CheckJobContext();
+        g_CounterRan.fetch_add(1);
+        co_return;
+    }
+
+    // Writes a result through a pointer: plain memory, made visible to the waiter by the counter's
+    // release/acquire, which is what TSan checks here.
+    JobCoro<void> CounterLeafInto(std::uint64_t x, std::uint64_t * out)
+    {
+        CheckJobContext();
+        *out = BusyWork(x, WorkFor(x));
+        co_return;
+    }
+
+    // Hops to a background thread and the main thread before writing its result
+    JobCoro<void> CounterAwaitingInto(std::uint64_t x, std::uint64_t * out)
+    {
+        std::uint64_t a = co_await BackgroundValue(x);
+        CheckJobContext();
+        *out = co_await MainValue(a);
+    }
+
+    BackgroundTask<void> CounterBackgroundJob()
+    {
+        CheckBackgroundThread();
+        g_CounterRan.fetch_add(1);
+        co_return;
+    }
+
+    MainThreadTask<void> CounterMainJob()
+    {
+        CheckMainThread();
+        g_CounterRan.fetch_add(1);
+        co_return;
+    }
+
+    JobCoro<void> CounterSlowJob()
+    {
+        std::this_thread::sleep_for(SlowJobDelay);
+        g_CounterRan.fetch_add(1);
+        co_return;
+    }
+
+    JobCoro<void> CounterJobWithParam([[maybe_unused]] CounterParam param, std::uint64_t x)
+    {
+        co_await BackgroundValue(x);
+        g_CounterRan.fetch_add(1);
+    }
+
+    // Each node adds its children to the counter it belongs to. Safe while waiting: a running node
+    // still holds its own count, so the counter can't reach zero before the children are added.
+    JobCoro<void> CounterTreeNode(CoroCounter * counter, int depth)
+    {
+        CheckJobContext();
+        g_CounterRan.fetch_add(1);
+        if (depth < 5)
+        {
+            for (int child = 0; child < 3; ++child)
+            {
+                counter->PushJob(CounterTreeNode(counter, depth + 1));
+            }
+        }
+        co_return;
+    }
+
+    constexpr int CounterTreeNodes = 1 + 3 + 9 + 27 + 81 + 243;   // depths 0..5, fan-out 3
+
+    JobCoro<std::uint64_t> JobAwaitsCounter(std::uint64_t base)
+    {
+        constexpr std::size_t Leaves = 16;
+        std::array<std::uint64_t, Leaves> results{};
+
+        CoroCounter counter;
+        for (std::size_t i = 0; i < Leaves; ++i)
+        {
+            counter.PushJob(CounterLeafInto(base + i, &results[i]));
+        }
+        co_await counter;
+        CheckJobContext();
+
+        std::uint64_t sum = 0;
+        for (std::uint64_t value : results)
+        {
+            sum += value;
+        }
+        co_return sum;
+    }
+
+    std::uint64_t ExpectedJobAwaitsCounter(std::uint64_t base)
+    {
+        std::uint64_t sum = 0;
+        for (std::uint64_t i = 0; i < 16; ++i)
+        {
+            sum += BusyWork(base + i, WorkFor(base + i));
+        }
+        return sum;
+    }
+
+    BackgroundTask<std::uint64_t> BackgroundAwaitsCounter(std::uint64_t x)
+    {
+        std::array<std::uint64_t, 4> results{};
+
+        CoroCounter counter;
+        for (std::size_t i = 0; i < results.size(); ++i)
+        {
+            counter.PushJob(CounterAwaitingInto(x + i, &results[i]));
+        }
+        co_await counter;
+        CheckBackgroundThread();
+
+        co_return results[0] + results[1] + results[2] + results[3];
+    }
+
+    MainThreadTask<std::uint64_t> MainAwaitsCounter(std::uint64_t base)
+    {
+        std::array<std::uint64_t, 8> results{};
+
+        CoroCounter counter;
+        for (std::size_t i = 0; i < results.size(); ++i)
+        {
+            counter.PushJob(CounterLeafInto(base + i, &results[i]));
+        }
+        co_await counter;
+        CheckMainThread();
+
+        std::uint64_t sum = 0;
+        for (std::uint64_t value : results)
+        {
+            sum += value;
+        }
+        co_return sum;
+    }
+
+    JobCoro<std::uint64_t> JobAwaitsEmptyCounter()
+    {
+        CoroCounter counter;
+        co_await counter;                                  // await_ready path: nothing to wait for
+        co_return 7;
+    }
+
+    TEST_F(JobManagerStressTest, CounterWaitFromMain)
+    {
+        Watchdog watchdog("CounterWaitFromMain");
+        g_CounterRan = 0;
+
+        constexpr int Count = 200;
+        {
+            CoroCounter counter;
+            for (int i = 0; i < Count; ++i)
+            {
+                counter.PushJob(CounterJob());
+            }
+            counter.WaitForCompletion();
+            EXPECT_TRUE(counter.IsComplete());
+            EXPECT_EQ(g_CounterRan.load(), Count);
+        }
+        WaitForDetachedCoroutines();
+    }
+
+    TEST_F(JobManagerStressTest, CounterResultsVisibleAfterWait)
+    {
+        Watchdog watchdog("CounterResultsVisibleAfterWait");
+        constexpr std::size_t Count = 64;
+
+        for (int iteration = 0; iteration < 50; ++iteration)
+        {
+            const std::uint64_t base = static_cast<std::uint64_t>(iteration) * 1000;
+            std::array<std::uint64_t, Count> results{};
+            {
+                CoroCounter counter;
+                for (std::size_t i = 0; i < Count; ++i)
+                {
+                    counter.PushJob(CounterLeafInto(base + i, &results[i]));
+                }
+                counter.WaitForCompletion();
+            }
+
+            for (std::size_t i = 0; i < Count; ++i)
+            {
+                ASSERT_EQ(results[i], BusyWork(base + i, WorkFor(base + i))) << "iteration " << iteration << " job " << i;
+            }
+        }
+        WaitForDetachedCoroutines();
+    }
+
+    TEST_F(JobManagerStressTest, CounterEmpty)
+    {
+        Watchdog watchdog("CounterEmpty");
+        {
+            CoroCounter counter;
+            EXPECT_TRUE(counter.IsComplete());
+            counter.WaitForCompletion();
+        }
+
+        CoroBundle<std::uint64_t> bundle;
+        bundle.Reserve(1);
+        bundle.PushJob(JobAwaitsEmptyCounter());
+        bundle.WaitForCompletion();
+        EXPECT_EQ(bundle[0], 7u);
+    }
+
+    TEST_F(JobManagerStressTest, CounterMixedContexts)
+    {
+        Watchdog watchdog("CounterMixedContexts");
+        g_CounterRan = 0;
+
+        constexpr int PerContext = 50;
+        {
+            CoroCounter counter;
+            for (int i = 0; i < PerContext; ++i)
+            {
+                counter.PushJob(CounterJob());
+                counter.PushJob(CounterBackgroundJob());
+                counter.PushJob(CounterMainJob());         // started from main: runs inside PushJob
+            }
+            counter.WaitForCompletion();
+        }
+        EXPECT_EQ(g_CounterRan.load(), PerContext * 3);
+        WaitForDetachedCoroutines();
+    }
+
+    TEST_F(JobManagerStressTest, CounterJobsAddJobs)
+    {
+        Watchdog watchdog("CounterJobsAddJobs");
+
+        for (int iteration = 0; iteration < 20; ++iteration)
+        {
+            g_CounterRan = 0;
+            {
+                CoroCounter counter;
+                counter.PushJob(CounterTreeNode(&counter, 0));
+                counter.WaitForCompletion();
+            }
+            ASSERT_EQ(g_CounterRan.load(), CounterTreeNodes) << "iteration " << iteration;
+        }
+        WaitForDetachedCoroutines();
+    }
+
+    TEST_F(JobManagerStressTest, CounterParksMainThread)
+    {
+        Watchdog watchdog("CounterParksMainThread");
+        g_CounterRan = 0;
+
+        for (int iteration = 0; iteration < 10; ++iteration)
+        {
+            const auto start = std::chrono::steady_clock::now();
+            {
+                CoroCounter counter;
+                counter.PushJob(CounterSlowJob());          // outlasts the spin budget, so main parks
+                counter.WaitForCompletion();
+            }
+            EXPECT_GE(std::chrono::steady_clock::now() - start, SlowJobDelay);
+        }
+        EXPECT_EQ(g_CounterRan.load(), 10);
+        WaitForDetachedCoroutines();
+    }
+
+    TEST_F(JobManagerStressTest, JobAwaitsCounter)
+    {
+        Watchdog watchdog("JobAwaitsCounter");
+        for (int iteration = 0; iteration < 100; ++iteration)
+        {
+            const std::uint64_t base = static_cast<std::uint64_t>(iteration) * 1000;
+            CoroBundle<std::uint64_t> bundle;
+            bundle.Reserve(8);
+            for (std::uint64_t r = 0; r < 8; ++r)
+            {
+                bundle.PushJob(JobAwaitsCounter(base + r * 100));
+            }
+            bundle.WaitForCompletion();
+
+            for (std::uint64_t r = 0; r < 8; ++r)
+            {
+                ASSERT_EQ(bundle[r], ExpectedJobAwaitsCounter(base + r * 100)) << "iteration " << iteration;
+            }
+        }
+        WaitForDetachedCoroutines();
+    }
+
+    // More background tasks than background threads, each awaiting jobs that need background work:
+    // a blocking wait would deadlock, co_await on a counter must not.
+    TEST_F(JobManagerStressTest, BackgroundAwaitsCounterNoStarvation)
+    {
+        Watchdog watchdog("BackgroundAwaitsCounterNoStarvation");
+        constexpr std::uint64_t Tasks = 64;
+
+        for (int iteration = 0; iteration < 10; ++iteration)
+        {
+            CoroBundle<std::uint64_t> bundle;
+            bundle.Reserve(Tasks);
+            for (std::uint64_t t = 0; t < Tasks; ++t)
+            {
+                bundle.PushJob(BackgroundAwaitsCounter(t * 10 + static_cast<std::uint64_t>(iteration)));
+            }
+            bundle.WaitForCompletion();
+
+            for (std::uint64_t t = 0; t < Tasks; ++t)
+            {
+                const std::uint64_t x = t * 10 + static_cast<std::uint64_t>(iteration);
+                std::uint64_t expected = 0;
+                for (std::uint64_t i = 0; i < 4; ++i)
+                {
+                    expected += Mix(Mix(x + i));
+                }
+                ASSERT_EQ(bundle[t], expected);
+            }
+        }
+        WaitForDetachedCoroutines();
+    }
+
+    TEST_F(JobManagerStressTest, MainTaskAwaitsCounter)
+    {
+        Watchdog watchdog("MainTaskAwaitsCounter");
+        for (int iteration = 0; iteration < 50; ++iteration)
+        {
+            const std::uint64_t base = static_cast<std::uint64_t>(iteration) * 100;
+            CoroBundle<std::uint64_t> bundle;
+            bundle.Reserve(4);
+            for (std::uint64_t r = 0; r < 4; ++r)
+            {
+                bundle.PushJob(MainAwaitsCounter(base + r * 10));
+            }
+            bundle.WaitForCompletion();
+
+            for (std::uint64_t r = 0; r < 4; ++r)
+            {
+                std::uint64_t expected = 0;
+                for (std::uint64_t i = 0; i < 8; ++i)
+                {
+                    expected += BusyWork(base + r * 10 + i, WorkFor(base + r * 10 + i));
+                }
+                ASSERT_EQ(bundle[r], expected);
+            }
+        }
+        WaitForDetachedCoroutines();
+    }
+
+    TEST_F(JobManagerStressTest, CounterDestroysFrames)
+    {
+        Watchdog watchdog("CounterDestroysFrames");
+        g_CounterRan = 0;
+        g_CounterParamsAlive = 0;
+
+        constexpr int Count = 100;
+        {
+            CoroCounter counter;
+            for (int i = 0; i < Count; ++i)
+            {
+                counter.PushJob(CounterJobWithParam(CounterParam{}, static_cast<std::uint64_t>(i)));
+            }
+            counter.WaitForCompletion();
+        }
+
+        // The count drops before each job deletes its frame, so wait for the frames themselves
+        WaitForDetachedCoroutines();
+        EXPECT_EQ(g_CounterRan.load(), Count);
+        EXPECT_EQ(g_CounterParamsAlive.load(), 0) << "counter job frames were not destroyed";
     }
 }

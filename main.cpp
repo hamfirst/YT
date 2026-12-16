@@ -29,6 +29,11 @@ BackgroundTask<int> TestCoro()
     co_return 42;
 }
 
+BackgroundTask<void> TestCoroutineDoNothing()
+{
+    co_return;
+}
+
 int main()
 {
     ApplicationInitInfo init_info
@@ -41,6 +46,10 @@ int main()
         FatalPrint("YT::Init failed");
         return static_cast<int>(std::errc::no_such_device);   // ENODEV
     }
+
+    CoroCounter counter;
+    counter.PushJob(TestCoroutineDoNothing());
+    counter.WaitForCompletion();
 
     Vector<WindowRef> windows;
     for (int i = 0; i < 1; ++i)

@@ -10,6 +10,7 @@ import :BackgroundTaskManager;
 import :FileMapper;
 import :WorkerThread;
 import :FixedBlockAllocator;
+import :Wait;
 
 namespace YT
 {
@@ -29,6 +30,11 @@ namespace YT
     void SetCurrentThreadContext(ThreadContextType context) noexcept
     {
         g_ThreadContextType = context;
+    }
+
+    void MakeThreadLocalCoroutineAllocator() noexcept
+    {
+        g_CoroAllocator.MakeLocalAllocator();
     }
 
     void * AllocateCoroutine(std::size_t size, [[maybe_unused]] std::align_val_t alignment) noexcept
@@ -81,11 +87,6 @@ namespace YT
         g_MainThreadQueue.WakeWaiter();
     }
 
-    void MakeThreadLocalCoroutineAllocator() noexcept
-    {
-        g_CoroAllocator.MakeLocalAllocator();
-    }
-
     void SetSynchronousCoroutineHandle(std::coroutine_handle<> handle) noexcept
     {
         contract_assert(!g_SynchronousCoroutineHandle);
@@ -100,10 +101,11 @@ namespace YT
         }
     }
 
-    void DetachAndRunCoroutine(CoroBase && coro) noexcept
+    void DetachAndRunCoroutine(CoroBase && coro, JobCompletionTrackingInfo * counters) noexcept
     {
         CoroBase * new_coro = new CoroBase(std::move(coro));
         new_coro->m_Detached = true;
+        new_coro->m_IncrementCounters = counters;
         g_DetachedCoroCount.fetch_add(1, std::memory_order_relaxed);
         new_coro->ScheduleForward();
     }
@@ -120,14 +122,14 @@ namespace YT
 
     CoroBase::CoroBase(CoroBase && rhs) noexcept
         : m_CoroutineHandle(std::exchange(rhs.m_CoroutineHandle, {}))
-        , m_CoroutineType(std::exchange(rhs.m_CoroutineType, ThreadContextType::Unknown))
         , m_ReturnHandle(std::exchange(rhs.m_ReturnHandle, {}))
-        , m_ReturnType(std::exchange(rhs.m_ReturnType, ThreadContextType::Unknown))
         , m_IncrementCounters(std::exchange(rhs.m_IncrementCounters, nullptr))
         , m_Mutex(std::exchange(rhs.m_Mutex, nullptr))
         , m_Promise(std::exchange(rhs.m_Promise, nullptr))
         , m_ResultPtr(std::exchange(rhs.m_ResultPtr, nullptr))
         , m_PromiseCoroPtr(std::exchange(rhs.m_PromiseCoroPtr, nullptr))
+        , m_CoroutineType(std::exchange(rhs.m_CoroutineType, ThreadContextType::Unknown))
+        , m_ReturnType(std::exchange(rhs.m_ReturnType, ThreadContextType::Unknown))
     {
         contract_assert(!rhs.m_Started);
         // Bit-fields cannot bind to `std::exchange` reference parameters.
@@ -193,6 +195,25 @@ namespace YT
         }
     }
 
+    void CoroBase::Resume() const noexcept
+    {
+        if (!m_Complete)
+        {
+            if (m_CoroutineHandle)
+            {
+                contract_assert(!m_HasReturnValue);
+
+                m_CoroutineHandle.resume();
+            }
+        }
+        else if (m_ReturnHandle)
+        {
+            m_ReturnHandle.resume();
+        }
+
+        ExecuteSynchronousCoroutineIfNeeded();
+    }
+
     void CoroBase::RunFromList(JobCompletionTrackingInfo * tracking_block) noexcept
     {
         m_IncrementCounters = tracking_block;
@@ -215,6 +236,11 @@ namespace YT
         m_Mutex = nullptr;
     }
 
+    void CoroBase::EnqueueCoroutineResume() noexcept
+    {
+        Schedule(m_CoroutineType, m_CoroutineHandle, true);
+    }
+
     void CoroBase::ScheduleForward() noexcept
     {
         contract_assert(!m_Started);
@@ -224,11 +250,6 @@ namespace YT
 
         Schedule(m_CoroutineType, m_CoroutineHandle, true);
         ExecuteSynchronousCoroutineIfNeeded();
-    }
-
-    void CoroBase::EnqueueCoroutineResume() noexcept
-    {
-        Schedule(m_CoroutineType, m_CoroutineHandle, true);
     }
 
     void CoroBase::ScheduleBackward() noexcept
@@ -343,23 +364,111 @@ namespace YT
         }
     }
 
-    void CoroBase::Resume() const noexcept
+    bool CoroCompletionTracker::IsComplete() const noexcept
     {
-        if (!m_Complete)
+        return (m_Counters.m_RemainingJobs.load(std::memory_order_acquire) &
+                JobCompletionTrackingInfo::CountMask) == 0;
+    }
+
+    CoroCompletionTracker::~CoroCompletionTracker()
+    {
+        contract_assert(IsComplete() && "Coroutine tracker destroyed with jobs still running");
+    }
+
+    JobCompletionTrackingInfo * CoroCompletionTracker::AddJob() noexcept
+    {
+        std::uint32_t prev_count = m_Counters.m_RemainingJobs.fetch_add(1, std::memory_order_relaxed);
+        contract_assert((prev_count & JobCompletionTrackingInfo::CountMask) < JobCompletionTrackingInfo::CountMask);
+        return &m_Counters;
+    }
+
+    bool CoroCompletionTracker::HasWaitStarted() const noexcept
+    {
+        return m_WaitStarted.load(std::memory_order_relaxed);
+    }
+
+    void CoroCompletionTracker::WaitOnMainThread() noexcept
+    {
+        contract_assert(GetCurrentThreadContext() == ThreadContextType::Main);
+        BeginWait();
+
+        const auto spin_deadline = std::chrono::steady_clock::now() + MainThreadWaitSpinBudget;
+
+        while (!IsComplete())
         {
-            if (m_CoroutineHandle)
+            if (RunMainThreadJobsIfNeeded())
             {
-                contract_assert(!m_HasReturnValue);
-
-                m_CoroutineHandle.resume();
+                continue;
             }
+
+            std::atomic_uint32_t & wake = GetMainThreadWakeWord();
+            std::uint32_t seen = wake.load(std::memory_order_acquire);
+            std::uint32_t remaining = m_Counters.SetWakeMainThreadBit();
+            SetMainThreadWaiting(true);
+
+            std::atomic_thread_fence(std::memory_order_seq_cst);
+            if ((remaining & JobCompletionTrackingInfo::CountMask) != 0 && IsMainThreadQueueEmpty())
+            {
+                while (wake.load(std::memory_order_acquire) == seen &&
+                    std::chrono::steady_clock::now() < spin_deadline)
+                {
+                    MonitorAddr(&wake);
+
+                    if (wake.load(std::memory_order_acquire) != seen)
+                    {
+                        break;
+                    }
+
+                    static constexpr std::uint32_t MainThreadMonitorCycles = 150000;
+                    WaitForAddr(MainThreadMonitorCycles);
+                }
+
+                wake.wait(seen, std::memory_order_acquire);
+            }
+
+            m_Counters.ClearWakeMainThreadBit();
+            SetMainThreadWaiting(false);
         }
-        else if (m_ReturnHandle)
+    }
+
+    CoroCompletionAwaiter CoroCompletionTracker::MakeAwaiter() noexcept
+    {
+        BeginWait();
+        return CoroCompletionAwaiter(*this);
+    }
+
+    void CoroCompletionTracker::BeginWait() noexcept
+    {
+        // Not inside the contract: the predicate may be skipped or evaluated more than once
+        const bool wait_already_started = m_WaitStarted.exchange(true, std::memory_order_relaxed);
+        contract_assert(!wait_already_started && "Only one wait is allowed on a bundle or counter");
+    }
+
+    bool CoroCompletionAwaiter::await_ready() const noexcept
+    {
+        return m_Tracker.IsComplete();
+    }
+
+    bool CoroCompletionAwaiter::await_suspend(std::coroutine_handle<> coroutine_handle) const noexcept
+    {
+        CoroBase & carrier = m_Tracker.m_ContinuationCoro;
+        carrier.m_ReturnHandle = coroutine_handle;
+        carrier.m_ReturnType = GetCurrentThreadContext();
+        carrier.m_Complete = true;
+
+        m_Tracker.m_Counters.m_Continuation = &carrier;
+
+        std::uint32_t prev_val = m_Tracker.m_Counters.SetResumeContinuationBit();
+
+        if ((prev_val & JobCompletionTrackingInfo::CountMask) == 0)
         {
-            m_ReturnHandle.resume();
+            // Every job finished before we advertised: nobody will resume us, so don't suspend
+            m_Tracker.m_Counters.ClearResumeContinuationBit();
+            return false;
         }
 
-        ExecuteSynchronousCoroutineIfNeeded();
+        // Suspended: the last job may already be resuming us, so don't touch the tracker after this
+        return true;
     }
 
 }

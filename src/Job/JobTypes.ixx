@@ -7,7 +7,7 @@ import :Types;
 
 namespace YT
 {
-    export enum class ThreadContextType
+    export enum class ThreadContextType : std::uint8_t
     {
         Unknown,
         AnyThread,
@@ -28,8 +28,10 @@ namespace YT
     export template <typename ReturnType>
     class CoroBundle;
 
-    export template <typename ReturnType>
-    class CoroBundleAwaiter;
+    export class CoroCompletionTracker;
+    export class CoroCompletionAwaiter;
+
+    export class CoroCounter;
 
     export struct alignas(CacheLineSize) JobCompletionTrackingInfo
     {
