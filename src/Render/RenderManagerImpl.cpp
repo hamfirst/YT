@@ -114,7 +114,6 @@ namespace YT
             CreateLogicalDevice();
             CreateQueue();
             CreateCommandPool();
-            CreateTransferManager();
             CreateFrameSemaphore();
 
             CreateImageDescriptorPool();
@@ -122,6 +121,7 @@ namespace YT
             CreateImageDescriptorSet();
 
             CreateVideoMemoryAllocator();
+            CreateTransferManager();        // needs the allocator: its staging pool allocates on construction
             CreateFrameResources();
 
             if (!UpdateBufferDescriptorSetInfo())
@@ -141,7 +141,10 @@ namespace YT
 
     RenderManager::~RenderManager()
     {
-        m_Device->waitIdle();
+        if (m_Device.get())
+        {
+            m_Device->waitIdle();
+        }
 
         m_WhiteImage = {};
         m_BlackImage = {};
@@ -157,7 +160,7 @@ namespace YT
             frame_resource.m_CommandBuffer.reset();
         }
 
-        m_FrameSemaphore.reset();
+        m_GraphicsSemaphore.reset();
         m_Device->waitIdle();
     }
 
@@ -213,6 +216,7 @@ namespace YT
         Vector<char const*> instance_extension_names;
 #if !defined(NDEBUG)
         instance_extension_names.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+        instance_extension_names.push_back(VK_EXT_LAYER_SETTINGS_EXTENSION_NAME);   // provided by the validation layer
 #endif
         instance_extension_names.push_back(VK_KHR_SURFACE_EXTENSION_NAME);
         instance_extension_names.push_back(WindowManager::GetSurfaceExtensionName());
@@ -223,6 +227,21 @@ namespace YT
             &application_info,
             instance_layer_names,
             instance_extension_names);
+
+#if !defined(NDEBUG)
+        // Synchronization validation: reports hazards between commands, barriers and queue submissions
+        // (missing barriers, semaphore misuse, bad layout or ownership transitions). It slows rendering
+        // noticeably, so only debug builds enable it.
+        const vk::Bool32 validate_sync = VK_TRUE;
+        std::array layer_settings =
+        {
+            vk::LayerSettingEXT("VK_LAYER_KHRONOS_validation", "validate_sync",
+                vk::LayerSettingTypeEXT::eBool32, 1, &validate_sync),
+        };
+        vk::LayerSettingsCreateInfoEXT layer_settings_create_info(layer_settings);
+        create_info.setPNext(&layer_settings_create_info);
+#endif
+
         m_Instance = vk::createInstanceUnique(create_info);
 
 #if !defined(NDEBUG)
@@ -452,7 +471,7 @@ namespace YT
 
     void RenderManager::CreateQueue()
     {
-        m_Device->getQueue(static_cast<std::uint32_t>(GGraphicsQueueIndex), 0, &m_Queue);
+        m_Device->getQueue(static_cast<std::uint32_t>(GGraphicsQueueIndex), 0, &m_GraphicsQueue);
         m_Device->getQueue(GTransferQueueIndex, m_TransferQueueIndexInFamily, &m_TransferQueue);
     }
 
@@ -483,7 +502,7 @@ namespace YT
         vk::SemaphoreCreateInfo semaphore_create_info;
         semaphore_create_info.pNext = &semaphore_type_create_info;
 
-        m_FrameSemaphore = m_Device->createSemaphoreUnique(semaphore_create_info);
+        m_GraphicsSemaphore = m_Device->createSemaphoreUnique(semaphore_create_info);
         GPendingFrameTimelineValue = 1;
     }
 
@@ -599,7 +618,10 @@ namespace YT
             }
 
             vk::SemaphoreCreateInfo semaphore_create_info;
-            for (std::size_t image_index = 0; image_index < resource.m_SwapChainImages.size(); ++image_index)   // one pair per swapchain image
+            vk::FenceCreateInfo fence_create_info;
+            fence_create_info.flags = vk::FenceCreateFlagBits::eSignaled;
+
+            for (std::size_t image_index = 0; image_index < FrameResourceCount; ++image_index)
             {
                 resource.m_ImageAvailableSemaphores.emplace_back(m_Device->createSemaphoreUnique(semaphore_create_info));
                 resource.m_RenderFinishedSemaphores.emplace_back(m_Device->createSemaphoreUnique(semaphore_create_info));
@@ -607,13 +629,14 @@ namespace YT
                 resource.m_FrameSemaphoreValues.emplace_back(0);
             }
 
+            resource.m_PresentTracker = MakeShared<PresentTracker>(m_Device.get(), FrameResourceCount);
+
             vk::CommandBufferAllocateInfo allocate_info;
             allocate_info.commandPool = m_CommandPool.get();
             allocate_info.level = vk::CommandBufferLevel::ePrimary;
-            allocate_info.commandBufferCount = resource.m_SwapChainImages.size();
+            allocate_info.commandBufferCount = FrameResourceCount;
 
             resource.m_CommandBuffers = m_Device->allocateCommandBuffersUnique(allocate_info);
-
             return true;
         }
         catch (vk::SystemError& err)
@@ -627,36 +650,6 @@ namespace YT
         return false;
     }
 
-    bool RenderManager::UpdateWindowResource(WindowResource & resource) noexcept
-    {
-        for (auto & semaphore : resource.m_ImageAvailableSemaphores)
-        {
-            PushDeferredDeleteObject(GPendingFrameTimelineValue, std::move(semaphore));
-        }
-
-        for (auto & semaphore : resource.m_RenderFinishedSemaphores)
-        {
-            PushDeferredDeleteObject(GPendingFrameTimelineValue, std::move(semaphore));
-        }
-
-        resource.m_ImageAvailableSemaphores.clear();
-        resource.m_RenderFinishedSemaphores.clear();
-
-        if (!CreateSwapChainResources(resource))
-        {
-            return false;
-        }
-
-        vk::SemaphoreCreateInfo semaphore_create_info = {};
-        for (std::size_t image_index = 0; image_index < resource.m_SwapChainImages.size(); ++image_index)   // one pair per swapchain image
-        {
-            resource.m_ImageAvailableSemaphores.emplace_back(m_Device->createSemaphoreUnique(semaphore_create_info));
-            resource.m_RenderFinishedSemaphores.emplace_back(m_Device->createSemaphoreUnique(semaphore_create_info));
-        }
-
-        return true;
-    }
-
     bool RenderManager::RenderWindowResources(const Vector<WindowResource*> & window_resources) noexcept
     {
         SubmitImageUploadCommandBuffer();
@@ -665,8 +658,11 @@ namespace YT
 
         vk::Result result = vk::Result::eSuccess;
 
-        std::uint64_t current_frame_semaphore_value = 0;
-        result = m_Device->getSemaphoreCounterValue(m_FrameSemaphore.get(), &current_frame_semaphore_value);
+        std::uint64_t current_graphics_semaphore_value = 0;
+        result = m_Device->getSemaphoreCounterValue(m_GraphicsSemaphore.get(), &current_graphics_semaphore_value);
+
+        GPUTimePoint time_point;
+        time_point.m_TimelineValue[static_cast<std::size_t>(GPUQueueType::Graphics)] = current_graphics_semaphore_value;
 
         if (result != vk::Result::eSuccess)
         {
@@ -703,10 +699,22 @@ namespace YT
         for (WindowResource * resource_ptr : window_resources)
         {
             WindowResource & resource = *resource_ptr;
+
+            if (resource.m_WantsNewSwapChain)
+            {
+                CreateSwapChainResources(resource);
+                resource.m_WantsNewSwapChain = false;
+            }
+
             resource.m_WasRenderedThisFrame = false;
 
             // Can't render this window because the previous frame hasn't finished
-            if (resource.m_FrameSemaphoreValues[resource.m_FrameIndex] >= current_frame_semaphore_value)
+            if (resource.m_FrameSemaphoreValues[resource.m_FrameIndex] > current_graphics_semaphore_value)
+            {
+                continue;
+            }
+
+            if (!resource.m_PresentTracker->IsNextFrameReady(m_Device.get()))
             {
                 continue;
             }
@@ -718,7 +726,7 @@ namespace YT
                     if (resource.m_RequestedExtent != resource.m_SwapChainExtent)
                     {
                         VerbosePrint(LogType::RenderManager, "Recreating swap chain due to requested size change");
-                        if (!UpdateWindowResource(resource))
+                        if (!CreateSwapChainResources(resource))
                         {
                             FatalPrint("Failed to update swap chain due to requested size");
                             return false;
@@ -730,8 +738,14 @@ namespace YT
 
                     while (result == vk::Result::eSuboptimalKHR || result == vk::Result::eErrorOutOfDateKHR)
                     {
+                        if (result == vk::Result::eSuboptimalKHR)
+                        {
+                            resource.m_WantsNewSwapChain = true;
+                            break;
+                        }
+
                         VerbosePrint(LogType::RenderManager, "Recreating swap chain due to vulkan response");
-                        if (!UpdateWindowResource(resource))
+                        if (!CreateSwapChainResources(resource))
                         {
                             FatalPrint("Failed to update swap chain due to vulkan response");
                             return false;
@@ -810,7 +824,7 @@ namespace YT
                     render_finished_semaphore_signal_infos.emplace_back();
 
                 render_finished_submit_info.setSemaphore(
-                    resource.m_RenderFinishedSemaphores[resource.m_SwapChainImageIndex].get());
+                    resource.m_RenderFinishedSemaphores[resource.m_PresentTracker->GetNextPresentSlotIndex()].get());
                 render_finished_submit_info.setStageMask(
                     vk::PipelineStageFlagBits2::eColorAttachmentOutput);
 
@@ -821,9 +835,9 @@ namespace YT
 
         vk::SemaphoreSubmitInfo & timeline_submit_info =
             render_finished_semaphore_signal_infos.emplace_back();
-        timeline_submit_info.setSemaphore(m_FrameSemaphore.get());
+        timeline_submit_info.setSemaphore(m_GraphicsSemaphore.get());
         timeline_submit_info.setValue(GPendingFrameTimelineValue);
-        timeline_submit_info.setStageMask(vk::PipelineStageFlagBits2::eAllGraphics);
+        timeline_submit_info.setStageMask(vk::PipelineStageFlagBits2::eAllCommands);
 
         vk::SubmitInfo2 submit_info;
         submit_info.setWaitSemaphoreInfos(image_avail_semaphore_wait_infos);
@@ -832,7 +846,7 @@ namespace YT
 
         try
         {
-            result = m_Queue.submit2(1, &submit_info, vk::Fence());
+            result = m_GraphicsQueue.submit2(1, &submit_info, vk::Fence());
             if (result != vk::Result::eSuccess)
             {
                 FatalPrint("Failed to submit command buffer submission: {}", vk::to_string(result));
@@ -850,33 +864,51 @@ namespace YT
                         return false;
                     }
 
+                    resource.m_FrameSemaphoreValues[resource.m_FrameIndex] = GPendingFrameTimelineValue;
                     resource.m_FrameIndex++;
-                    if (resource.m_FrameIndex >= resource.m_SwapChainImages.size())
+
+                    if (resource.m_FrameIndex >= FrameResourceCount)
                     {
                         resource.m_FrameIndex = 0;
                     }
                 }
             }
-            // Do any queued deletes for last frame
-            while (!m_DeferredDeleteInfos.empty())
-            {
-                const DeferredDeleteInfo & delete_info = m_DeferredDeleteInfos.front();
-                if (delete_info.m_TimelineValue <= current_frame_semaphore_value)
+
+            // Do any queued deletes
+            std::erase_if(m_DeferredDeleteInfos,
+                [&](DeferredDeleteInfo & delete_info)
                 {
-                    if (std::holds_alternative<Function<void()>>(delete_info.m_Data))
+                    try
                     {
-                        auto & func = std::get<Function<void()>>(delete_info.m_Data);
-                        func();
+                        if (!delete_info.m_TimelineValues.IsReadyToRelease(time_point))
+                        {
+                            return false;
+                        }
+
+                        if (PresentTracker * tracker = delete_info.m_PresentTracker.get())
+                        {
+                            tracker->Update(m_Device.get(), GPendingFrameTimelineValue);
+                            if (delete_info.m_FreePresentId > tracker->GetCompletePresentId())
+                            {
+                                return false;
+                            }
+                        }
+
+                        if (std::holds_alternative<Function<void()>>(delete_info.m_Data))
+                        {
+                            auto & func = std::get<Function<void()>>(delete_info.m_Data);
+                            func();
+                        }
+
+                        delete_info.ReleaseData();
+                        return true;
                     }
-
-                    m_DeferredDeleteInfos.pop();
-                }
-                else
-                {
-                    break;
-                }
-
-            }
+                    catch (...)
+                    {
+                        delete_info.ReleaseData();
+                        return true;
+                    }
+                });
         }
         catch (vk::SystemError& err)
         {
@@ -905,27 +937,28 @@ namespace YT
     {
         for (auto & semaphore : resource.m_ImageAvailableSemaphores)
         {
-            PushDeferredDeleteObject(GPendingFrameTimelineValue, std::move(semaphore));
+            PushDeferredPresentDeleteObject(resource.m_PresentTracker, std::move(semaphore));
         }
 
         for (auto & semaphore : resource.m_RenderFinishedSemaphores)
         {
-            PushDeferredDeleteObject(GPendingFrameTimelineValue, std::move(semaphore));
+            PushDeferredPresentDeleteObject(resource.m_PresentTracker, std::move(semaphore));
         }
 
         for (auto & image_view : resource.m_SwapChainImageViews)
         {
-            PushDeferredDeleteObject(GPendingFrameTimelineValue, std::move(image_view));
+            PushDeferredPresentDeleteObject(resource.m_PresentTracker, std::move(image_view));
         }
 
         for (auto & command_buffer : resource.m_CommandBuffers)
         {
-            PushDeferredDeleteObject(GPendingFrameTimelineValue, std::move(command_buffer));
+            PushDeferredDeleteObject(GPUTimePoint::GraphicsOnlyTimePoint(GPendingFrameTimelineValue), std::move(command_buffer));
         }
 
-        PushDeferredDeleteObject(GPendingFrameTimelineValue, std::move(resource.m_SwapChain));
+        PushDeferredPresentDeleteObject(resource.m_PresentTracker, std::move(resource.m_SwapChain));
 
-        PushDeferredDeleteCallback(GPendingFrameTimelineValue, [this, surface = resource.m_VkSurface.release()]() mutable
+        PushDeferredPresentDeleteCallback(resource.m_PresentTracker,
+            [this, surface = resource.m_VkSurface.release()]() mutable
         {
             g_WindowManager->SyncBeforeSurfaceDestroy();
             m_Instance->destroySurfaceKHR(surface);
@@ -936,16 +969,28 @@ namespace YT
     {
         m_Device->waitIdle();
 
-        while (!m_DeferredDeleteInfos.empty())
+        Set<PresentTracker *> completed_trackers;
+        for (DeferredDeleteInfo & delete_info : m_DeferredDeleteInfos)
         {
-            const DeferredDeleteInfo & delete_info = m_DeferredDeleteInfos.front();
+            if (PresentTracker * tracker = delete_info.m_PresentTracker.get())
+            {
+                if (!completed_trackers.contains(tracker))
+                {
+                    tracker->WaitAll(m_Device.get(), 1000 * 1000 * 100);
+                    completed_trackers.insert(tracker);
+                }
+            }
+
             if (std::holds_alternative<Function<void()>>(delete_info.m_Data))
             {
                 auto & func = std::get<Function<void()>>(delete_info.m_Data);
                 func();
             }
-            m_DeferredDeleteInfos.pop();
+
+            delete_info.ReleaseData();
         }
+
+        m_DeferredDeleteInfos.clear();
     }
     void RenderManager::RegisterShader(const std::uint8_t* shader_data, std::size_t shader_data_size) noexcept
     {
@@ -964,7 +1009,8 @@ namespace YT
     {
         if (auto shader_module = m_ShaderModules.find(shader_data); shader_module != m_ShaderModules.end())
         {
-            PushDeferredDeleteCallback(GPendingFrameTimelineValue, [this, shader_module_ptr = shader_module->second.release()]()
+            PushDeferredDeleteCallback(GPUTimePoint::GraphicsOnlyTimePoint(GPendingFrameTimelineValue),
+                [this, shader_module_ptr = shader_module->second.release()]()
             {
                m_Device->destroyShaderModule(shader_module_ptr);
             });
@@ -1221,7 +1267,8 @@ namespace YT
         {
             image->VisitRenderResources([&](auto & resource)
             {
-                PushDeferredDeleteObject(GPendingFrameTimelineValue, std::move(resource));
+                PushDeferredDeleteObject(
+                    GPUTimePoint::GraphicsOnlyTimePoint(GPendingFrameTimelineValue), std::move(resource));
             });
         }
         m_ImageTable.ReleaseHandle(handle);
@@ -1239,8 +1286,8 @@ namespace YT
         {
             VerbosePrint(LogType::RenderManager, "Creating swap chain {} {}...", resource.m_RequestedExtent.width, resource.m_RequestedExtent.height);
 
-            PushDeferredDeleteObjectList(GPendingFrameTimelineValue, resource.m_SwapChainImageViews);
-            PushDeferredDeleteObjectList(GPendingFrameTimelineValue, resource.m_SwapChainImages);
+            PushDeferredPresentDeleteObjectList(resource.m_PresentTracker, resource.m_SwapChainImageViews);
+            PushDeferredPresentDeleteObjectList(resource.m_PresentTracker, resource.m_SwapChainImages);
 
             vk::SurfaceCapabilitiesKHR surface_caps;
             if (vk::Result result = m_PhysicalDevice.getSurfaceCapabilitiesKHR(resource.m_VkSurface.get(), &surface_caps); result != vk::Result::eSuccess)
@@ -1294,7 +1341,7 @@ namespace YT
 
             if (resource.m_SwapChain)
             {
-                PushDeferredDeleteObject(GPendingFrameTimelineValue, std::move(resource.m_SwapChain));
+                PushDeferredPresentDeleteObject(resource.m_PresentTracker, std::move(resource.m_SwapChain));
             }
 
             resource.m_SwapChain = m_Device->createSwapchainKHRUnique(swap_chain_create_info);
@@ -1380,7 +1427,8 @@ namespace YT
         {
             if (m_BufferDescriptorPool.get())
             {
-                PushDeferredDeleteCallback(GPendingFrameTimelineValue, [this, buffer_pool = m_BufferDescriptorPool.release()]() mutable
+                PushDeferredDeleteCallback(GPUTimePoint::GraphicsOnlyTimePoint(GPendingFrameTimelineValue),
+                    [this, buffer_pool = m_BufferDescriptorPool.release()]() mutable
                 {
                     m_Device->destroyDescriptorPool(buffer_pool);
                 });
@@ -1388,7 +1436,8 @@ namespace YT
 
             if (m_BufferDescriptorSetLayout.get())
             {
-                PushDeferredDeleteCallback(GPendingFrameTimelineValue, [this, buffer_set_layout = m_BufferDescriptorSetLayout.release()]() mutable
+                PushDeferredDeleteCallback(GPUTimePoint::GraphicsOnlyTimePoint(GPendingFrameTimelineValue),
+                    [this, buffer_set_layout = m_BufferDescriptorSetLayout.release()]() mutable
                 {
                     m_Device->destroyDescriptorSetLayout(buffer_set_layout);
                 });
@@ -1401,7 +1450,7 @@ namespace YT
 
             Vector<vk::DescriptorSetLayoutBinding> buffer_set_bindings;
             std::uint32_t buffer_set_binding_index = 0;
-            for (const BufferType & buffer_type : m_BufferTypes)
+            for ([[maybe_unused]] const BufferType & buffer_type : m_BufferTypes)
             {
                 buffer_set_bindings.emplace_back(
                     buffer_set_binding_index, vk::DescriptorType::eStorageBuffer, 1,
@@ -1737,7 +1786,7 @@ namespace YT
             barrier.setSubresourceRange(subresource_range);
 
             command_buffer->pipelineBarrier(
-                vk::PipelineStageFlagBits::eTopOfPipe,
+                vk::PipelineStageFlagBits::eColorAttachmentOutput,
                 vk::PipelineStageFlagBits::eColorAttachmentOutput,
                 {},
                 0, nullptr,
@@ -1803,6 +1852,7 @@ namespace YT
 
             vk::ImageMemoryBarrier barrier;
             barrier.srcAccessMask = vk::AccessFlagBits::eColorAttachmentWrite;
+            barrier.dstAccessMask = {};
             barrier.oldLayout = vk::ImageLayout::eColorAttachmentOptimal;
             barrier.newLayout = vk::ImageLayout::ePresentSrcKHR;
             barrier.image = resource.m_SwapChainImages[resource.m_SwapChainImageIndex];
@@ -1810,7 +1860,7 @@ namespace YT
 
             command_buffer->pipelineBarrier(
                 vk::PipelineStageFlagBits::eColorAttachmentOutput,
-                vk::PipelineStageFlagBits::eBottomOfPipe,
+                vk::PipelineStageFlagBits::eColorAttachmentOutput,
                 {},
                 0, nullptr,
                 0, nullptr,
@@ -1831,14 +1881,15 @@ namespace YT
         return false;
     }
 
-    bool RenderManager::PresentWindow(const WindowResource & resource) noexcept
+    bool RenderManager::PresentWindow(WindowResource & resource) noexcept
     {
         try
         {
             std::array render_finish_semaphores =
             {
-                resource.m_RenderFinishedSemaphores[resource.m_SwapChainImageIndex].get()
+                resource.m_RenderFinishedSemaphores[resource.m_PresentTracker->GetNextPresentSlotIndex()].get()
             };
+
             std::array swap_chains = { resource.m_SwapChain.get() };
             std::array image_indices = { resource.m_SwapChainImageIndex };
 
@@ -1847,12 +1898,31 @@ namespace YT
             present_info.setSwapchains(swap_chains);
             present_info.setImageIndices(image_indices);
 
-            vk::Result result = m_Queue.presentKHR(&present_info);
+            vk::Fence present_fence = resource.m_PresentTracker->BeginPresent(m_Device.get());
+            vk::SwapchainPresentFenceInfoKHR fence_info;
+            std::array fences = { present_fence };
+            fence_info.setFences(fences);
+            present_info.setPNext(&fence_info);
+
+            vk::Result result = m_GraphicsQueue.presentKHR(&present_info);
 
             if (result != vk::Result::eSuccess)
             {
-                FatalPrint("Failed to preset command buffer submission: {}", vk::to_string(result));
-                return false;
+                if (result == vk::Result::eSuboptimalKHR)
+                {
+                    VerbosePrint(LogType::RenderManager, "Present returned suboptimal");
+                }
+                else if (result == vk::Result::eErrorOutOfDateKHR)
+                {
+                    resource.m_PresentTracker->HandlePresentFailure(m_Device.get(), m_GraphicsQueue);
+                    resource.m_WantsNewSwapChain = true;
+                }
+                else
+                {
+                    resource.m_PresentTracker->HandlePresentFailure(m_Device.get(), m_GraphicsQueue);
+                    FatalPrint("Failed to preset command buffer submission: {}", vk::to_string(result));
+                    return false;
+                }
             }
 
             return true;
@@ -1889,7 +1959,8 @@ namespace YT
                 m_ImagePreTransferMemoryBarriers.erase(m_ImagePreTransferMemoryBarriers.begin() + index);
                 m_ImagePostTransferMemoryBarriers.erase(m_ImagePostTransferMemoryBarriers.begin() + index);
 
-                PushDeferredDeleteObject(GPendingFrameTimelineValue, std::move(m_ImageTransferStagingBuffers[index]));
+                PushDeferredDeleteObject(GPUTimePoint::GraphicsOnlyTimePoint(GPendingFrameTimelineValue),
+                    std::move(m_ImageTransferStagingBuffers[index]));
                 m_ImageTransferStagingBuffers.erase(m_ImageTransferStagingBuffers.begin() + index);
             }
         }
@@ -1925,7 +1996,8 @@ namespace YT
                     m_ImageTransferInfos[index].m_Image,
                     m_ImageTransferInfos[index].m_Width, m_ImageTransferInfos[index].m_Height);
 
-                PushDeferredDeleteObject(GPendingFrameTimelineValue, std::move(m_ImageTransferStagingBuffers[index]));
+                PushDeferredDeleteObject(GPUTimePoint::GraphicsOnlyTimePoint(GPendingFrameTimelineValue),
+                    std::move(m_ImageTransferStagingBuffers[index]));
             }
 
             // Post transfer pipeline barriers
@@ -1942,9 +2014,10 @@ namespace YT
             vk::SubmitInfo2 submit_info;
             submit_info.setCommandBufferInfos(command_buffer_submit_infos);
 
-            vk::Result result = m_Queue.submit2(1, &submit_info, vk::Fence{});
+            vk::Result result = m_GraphicsQueue.submit2(1, &submit_info, vk::Fence{});
 
-            PushDeferredDeleteObject(GPendingFrameTimelineValue, std::move(upload_command_buffer));
+            PushDeferredDeleteObject(GPUTimePoint::GraphicsOnlyTimePoint(GPendingFrameTimelineValue),
+                std::move(upload_command_buffer));
 
             Vector<vk::DescriptorImageInfo> image_infos;
             image_infos.reserve(m_ImageTransferInfos.size());

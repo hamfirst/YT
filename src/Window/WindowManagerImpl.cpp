@@ -114,7 +114,7 @@ namespace YT
         auto now = std::chrono::steady_clock::now();
         std::chrono::duration<double, std::milli> elapsed = now - m_LastFrameTime;
 
-        double delta_time = elapsed.count() * 1000.0;
+        //double delta_time = elapsed.count() * 1000.0;
         if (elapsed.count() > m_UpdateInterval)
         {
             m_WindowTable->VisitAllValidHandles([&](const WindowHandleData & handle)
@@ -310,20 +310,17 @@ namespace YT
                 wl_callback_destroy(resource->m_Callback);
             }
 
-            if (resource->m_Toplevel)
-            {
-                xdg_toplevel_destroy(resource->m_Toplevel);
-            }
-
-            if (resource->m_ShellSurface)
-            {
-                xdg_surface_destroy(resource->m_ShellSurface);
-            }
-
-            if (resource->m_WaylandSurface)
-            {
-                wl_surface_destroy(resource->m_WaylandSurface);
-            }
+            // Destroy the Wayland objects only after the swapchain and VkSurface built on them are gone.
+            // Queued after ReleaseWindowResource's entries, so the in-order release runs it after them.
+            g_RenderManager->PushDeferredPresentDeleteCallback(resource->m_PresentTracker,
+                [toplevel = resource->m_Toplevel,
+                 shell_surface = resource->m_ShellSurface,
+                 surface = resource->m_WaylandSurface]()
+                {
+                    if (toplevel)      { xdg_toplevel_destroy(toplevel); }
+                    if (shell_surface) { xdg_surface_destroy(shell_surface); }
+                    if (surface)       { wl_surface_destroy(surface); }
+                });
 
             wl_display_roundtrip(m_Display);
         }

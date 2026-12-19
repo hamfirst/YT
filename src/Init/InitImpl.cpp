@@ -21,6 +21,8 @@ namespace YT
 {
     bool Init(const ApplicationInitInfo& init_info) noexcept
     {
+        ScopeExit cleanup_guard([]{ Cleanup(); });
+
         InitWait();
 
         g_InitTime = std::chrono::high_resolution_clock::now();
@@ -74,6 +76,7 @@ namespace YT
             return false;
         }
 
+        cleanup_guard.Release();
         return true;
     }
 
@@ -91,11 +94,24 @@ namespace YT
     {
         WaitForDetachedCoroutines();
 
-        g_WindowManager->CloseAllWindows();
-        g_RenderManager->CleanupImmediately();
+        if (g_WindowManager)
+        {
+            g_WindowManager->CloseAllWindows();
+        }
 
+        if (g_RenderManager)
+        {
+            g_RenderManager->CleanupImmediately();
+        }
+
+        // Reverse of the creation order in Init
+        g_QuadRender.reset();
         g_RenderManager.reset();
         g_WindowManager.reset();
+        g_FontManager.reset();
+        g_BackgroundTaskManager.reset();
+        g_FileMapper.reset();
+        g_JobManager.reset();
     }
 
 }

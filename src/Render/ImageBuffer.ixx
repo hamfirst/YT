@@ -73,20 +73,29 @@ namespace YT
 
     Pair<vk::PipelineStageFlags2, vk::AccessFlags2> GetSrcImageAccess(ImageLayout prev_layout, ImageLayout new_layout)
     {
+        if (prev_layout == ImageLayout::Unknown && new_layout == ImageLayout::TransferDest)
+        {
+            return MakePair(vk::PipelineStageFlagBits2::eNone, vk::AccessFlagBits2::eNone);
+        }
         if (prev_layout == ImageLayout::ShaderRead && new_layout == ImageLayout::TransferDest)
         {
-            return MakePair(vk::PipelineStageFlagBits2::eColorAttachmentOutput, vk::AccessFlagBits2::eColorAttachmentWrite);
+            return MakePair(vk::PipelineStageFlagBits2::eFragmentShader, vk::AccessFlagBits2::eShaderSampledRead);
         }
         if (prev_layout == ImageLayout::TransferDest && new_layout == ImageLayout::ShaderRead)
         {
             return MakePair(vk::PipelineStageFlagBits2::eCopy, vk::AccessFlagBits2::eTransferWrite);
         }
 
+        contract_assert(false && "Unhandled image layout transition");
         return {};
     }
 
     Pair<vk::PipelineStageFlags2, vk::AccessFlags2> GetDstImageAccess(ImageLayout prev_layout, ImageLayout new_layout)
     {
+        if (prev_layout == ImageLayout::Unknown && new_layout == ImageLayout::TransferDest)
+        {
+            return MakePair(vk::PipelineStageFlagBits2::eCopy, vk::AccessFlagBits2::eTransferWrite);
+        }
         if (prev_layout == ImageLayout::ShaderRead && new_layout == ImageLayout::TransferDest)
         {
             return MakePair(vk::PipelineStageFlagBits2::eCopy, vk::AccessFlagBits2::eTransferWrite);
@@ -96,6 +105,7 @@ namespace YT
             return MakePair(vk::PipelineStageFlagBits2::eFragmentShader, vk::AccessFlagBits2::eShaderRead);
         }
 
+        contract_assert(false && "Unhandled image layout transition");
         return {};
     }
 
@@ -283,14 +293,14 @@ namespace YT
             return m_Owner;
         }
 
-        void SetLastTimelineValue(std::uint64_t timeline_value) noexcept
+        [[nodiscard]] GPUUsageRecord & GetUsageTimePoint() noexcept
         {
-            m_LastTimelineValue = std::max(m_LastTimelineValue, timeline_value);
+            return m_UsageRecord;
         }
 
-        [[nodiscard]] std::uint64_t GetLastTimelineValue() const noexcept
+        [[nodiscard]] const GPUUsageRecord & GetUsageTimePoint() const noexcept
         {
-            return m_LastTimelineValue;
+            return m_UsageRecord;
         }
 
         template <typename Visitor>
@@ -347,6 +357,6 @@ namespace YT
         ImageOwner m_Owner = ImageOwner::Unknown;
         ImageLayout m_Layout = ImageLayout::Unknown;
         ImageUsage m_Usage = ImageUsage::Fragment;
-        std::uint64_t m_LastTimelineValue = 0;
+        GPUUsageRecord m_UsageRecord;
     };
 }

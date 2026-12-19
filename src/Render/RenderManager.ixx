@@ -65,8 +65,6 @@ namespace YT
         Delegate<void ()> & GetPostRenderDelegate() noexcept { return m_PostRenderDelegate; };
 
         bool CreateWindowResources(const WindowInitInfo & init_info, WindowResource & resource) noexcept;
-        bool UpdateWindowResource(WindowResource & resource) noexcept;
-
         bool RenderWindowResources(const Vector<WindowResource*> & window_resources) noexcept;
         void ReleaseWindowResource(WindowResource & resource) noexcept;
 
@@ -114,25 +112,66 @@ namespace YT
         CoroEvent & GetImageGenerationReadyEvent() noexcept { return m_ImageGenerationReadyEvent; }
 
         template <typename Callback>
-        void PushDeferredDeleteCallback(std::uint64_t timeline_value, Callback && callback)
+        void PushDeferredDeleteCallback(const GPUTimePoint & timeline_values, Callback && callback)
         {
-            m_DeferredDeleteInfos.emplace(DeferredDeleteInfo{ timeline_value,
-                std::forward<Callback>(callback) });
+            m_DeferredDeleteInfos.emplace_back(DeferredDeleteInfo {
+                .m_TimelineValues = timeline_values,
+                .m_PresentTracker = {},
+                .m_FreePresentId = 0,
+                .m_Data = std::forward<Callback>(callback)
+            });
         }
 
         template <typename ObjectType>
-        void PushDeferredDeleteObject(std::uint64_t timeline_value, ObjectType && obj)
+        void PushDeferredDeleteObject(const GPUTimePoint & timeline_values, ObjectType && obj)
         {
-           m_DeferredDeleteInfos.emplace(DeferredDeleteInfo{ timeline_value,
-               DeferredDelete(std::forward<ObjectType>(obj)) });
+            m_DeferredDeleteInfos.emplace_back(DeferredDeleteInfo {
+                .m_TimelineValues = timeline_values,
+                .m_PresentTracker = {},
+                .m_FreePresentId = 0,
+                .m_Data = DeferredDelete(std::forward<ObjectType>(obj))
+            });
         }
 
         template <typename ObjectType>
-        void PushDeferredDeleteObjectList(std::uint64_t timeline_value, Vector<ObjectType> & obj_list)
+        void PushDeferredDeleteObjectList(const GPUTimePoint & timeline_values, Vector<ObjectType> & obj_list)
         {
             for (ObjectType & obj : obj_list)
             {
-                PushDeferredDeleteObject(timeline_value, std::move(obj));
+                PushDeferredDeleteObject(timeline_values, std::move(obj));
+            }
+
+            obj_list.clear();
+        }
+
+        template <typename Callback>
+        void PushDeferredPresentDeleteCallback(const SharedPtr<PresentTracker>& present_tracker, Callback && callback)
+        {
+            m_DeferredDeleteInfos.emplace_back(DeferredDeleteInfo{
+                .m_TimelineValues = {},
+                .m_PresentTracker = present_tracker,
+                .m_FreePresentId = present_tracker->GetCurrentPresentId(),
+                .m_Data = std::forward<Callback>(callback)
+            });
+        }
+
+        template <typename ObjectType>
+        void PushDeferredPresentDeleteObject(const SharedPtr<PresentTracker>& present_tracker, ObjectType && obj)
+        {
+            m_DeferredDeleteInfos.emplace_back(DeferredDeleteInfo{
+                .m_TimelineValues = {},
+                .m_PresentTracker = present_tracker,
+                .m_FreePresentId = present_tracker->GetCurrentPresentId(),
+                .m_Data = DeferredDelete(std::forward<ObjectType>(obj))
+            });
+        }
+
+        template <typename ObjectType>
+        void PushDeferredPresentDeleteObjectList(const SharedPtr<PresentTracker>& present_tracker, Vector<ObjectType> & obj_list)
+        {
+            for (ObjectType & obj : obj_list)
+            {
+                PushDeferredPresentDeleteObject(present_tracker, std::move(obj));
             }
 
             obj_list.clear();
@@ -149,7 +188,7 @@ namespace YT
 
         bool PrepareCommandBufferForPresent(const WindowResource & resource) noexcept;
         bool CompleteCommandBufferForPresent(const WindowResource & resource) noexcept;
-        bool PresentWindow(const WindowResource & resource) noexcept;
+        bool PresentWindow(WindowResource & resource) noexcept;
 
         bool SubmitImageUploadCommandBuffer() noexcept;
 
@@ -174,7 +213,7 @@ namespace YT
 
         vk::PhysicalDevice m_PhysicalDevice;
         vk::UniqueDevice m_Device;
-        vk::Queue m_Queue;
+        vk::Queue m_GraphicsQueue;
         vma::UniqueAllocator m_Allocator;
         vk::UniqueCommandPool m_CommandPool;
 
@@ -233,7 +272,6 @@ namespace YT
         {
             Vector<UniquePtr<TransientBuffer>> m_Buffers;
             vk::UniqueCommandBuffer m_CommandBuffer;
-
             vk::DescriptorSet m_BufferDescriptorSet;
         };
 
@@ -241,18 +279,25 @@ namespace YT
         std::array<FrameResource, FrameResourceCount> m_FrameResources;
         std::uint64_t m_FrameIndex = 0;
 
-        vk::UniqueSemaphore m_FrameSemaphore;
+        vk::UniqueSemaphore m_GraphicsSemaphore;
 
         UniquePtr<TransferManager> m_TransferManager;
 
         // Deletion data
         struct DeferredDeleteInfo
         {
-            std::uint64_t m_TimelineValue = 0;
+            GPUTimePoint m_TimelineValues;
+            SharedPtr<PresentTracker> m_PresentTracker;
+            std::uint64_t m_FreePresentId = 0;
             std::variant<DeferredDelete, Function<void()>> m_Data;
+
+            void ReleaseData() noexcept
+            {
+                m_Data = DeferredDelete{};
+            }
         };
 
-        std::queue<DeferredDeleteInfo> m_DeferredDeleteInfos;
+        Vector<DeferredDeleteInfo> m_DeferredDeleteInfos;
     };
 
     UniquePtr<RenderManager> g_RenderManager;

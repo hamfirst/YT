@@ -35,11 +35,15 @@ namespace YT
             {
                 str.append("int");
             }
-            else if constexpr (std::meta::dealias(std::meta::type_of(dm)) == std::meta::dealias(^^unsigned long long))
+            else if constexpr (
+                std::meta::dealias(std::meta::type_of(dm)) == std::meta::dealias(^^unsigned long long) ||
+                std::is_same_v<typename [:std::meta::type_of(dm):], std::uint64_t>)
             {
                 str.append("uint64_t");
             }
-            else if constexpr (std::meta::dealias(std::meta::type_of(dm)) == std::meta::dealias(^^signed long long))
+            else if constexpr (
+                std::meta::dealias(std::meta::type_of(dm)) == std::meta::dealias(^^signed long long) ||
+                std::is_same_v<typename [:std::meta::type_of(dm):], std::int64_t>)
             {
                 str.append("int64_t");
             }
@@ -53,7 +57,7 @@ namespace YT
             }
             else if constexpr (std::meta::dealias(std::meta::type_of(dm)) == std::meta::dealias(^^glm::vec1))
             {
-                str.append("vec1");
+                str.append("float");
             }
             else if constexpr (std::meta::dealias(std::meta::type_of(dm)) == std::meta::dealias(^^glm::vec2))
             {
@@ -69,7 +73,7 @@ namespace YT
             }
             else if constexpr (std::meta::dealias(std::meta::type_of(dm)) == std::meta::dealias(^^glm::bvec1))
             {
-                str.append("bvec1");
+                str.append("bool");
             }
             else if constexpr (std::meta::dealias(std::meta::type_of(dm)) == std::meta::dealias(^^glm::bvec2))
             {
@@ -85,7 +89,7 @@ namespace YT
             }
             else if constexpr (std::meta::dealias(std::meta::type_of(dm)) == std::meta::dealias(^^glm::ivec1))
             {
-                str.append("ivec1");
+                str.append("int");
             }
             else if constexpr (std::meta::dealias(std::meta::type_of(dm)) == std::meta::dealias(^^glm::ivec2))
             {
@@ -101,7 +105,7 @@ namespace YT
             }
             else if constexpr (std::meta::dealias(std::meta::type_of(dm)) == std::meta::dealias(^^glm::uvec1))
             {
-                str.append("uvec1");
+                str.append("uint");
             }
             else if constexpr (std::meta::dealias(std::meta::type_of(dm)) == std::meta::dealias(^^glm::uvec2))
             {
@@ -117,7 +121,7 @@ namespace YT
             }
             else if constexpr (std::meta::dealias(std::meta::type_of(dm)) == std::meta::dealias(^^glm::dvec1))
             {
-                str.append("dvec1");
+                str.append("double");
             }
             else if constexpr (std::meta::dealias(std::meta::type_of(dm)) == std::meta::dealias(^^glm::dvec2))
             {
@@ -131,10 +135,16 @@ namespace YT
             {
                 str.append("dvec4");
             }
+            else if constexpr (std::meta::is_class_type(std::meta::type_of(dm)))
+            {
+                // Nested struct: use the same name GetShaderStructDef gives its definition
+                str.append(std::meta::identifier_of(std::meta::dealias(std::meta::type_of(dm))));
+            }
             else
             {
-                str.append(std::meta::display_string_of(std::meta::type_of(dm)));
+                static_assert(false, "Shader struct member has no GLSL type mapping");
             }
+
             str.append(" ");
             str.append(std::meta::identifier_of(dm));
             str.append(";");

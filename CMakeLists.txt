@@ -150,6 +150,7 @@ set(YT_MODULE_SOURCES
         src/Render/RenderReflect.ixx
         src/Render/RenderReflectImpl.cpp
         src/Render/RenderTypes.ixx
+        src/Render/PresentTracker.ixx
         src/Render/ShaderBuilder.ixx
         src/Render/StagingBuffer.ixx
         src/Render/StagingBufferPool.ixx

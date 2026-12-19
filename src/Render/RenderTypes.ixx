@@ -12,6 +12,74 @@ import :BlockTable;
 
 namespace YT
 {
+    export enum class GPUQueueType : std::uint8_t
+    {
+        Graphics,
+        Transfer,
+        Compute,
+    };
+
+    static constexpr std::size_t NumGPUQueueTypes = std::meta::enumerators_of(^^GPUQueueType).size();
+
+    struct GPUTimePoint
+    {
+        std::array<std::uint64_t, NumGPUQueueTypes> m_TimelineValue = {};
+
+        [[nodiscard]] bool IsReadyToRelease(const GPUTimePoint& current_time) const noexcept
+        {
+            for (std::size_t index = 0U; index < NumGPUQueueTypes; ++index)
+            {
+                if (m_TimelineValue[index] > current_time.m_TimelineValue[index])
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        static GPUTimePoint GraphicsOnlyTimePoint(std::uint64_t timeline_value)
+        {
+            GPUTimePoint time_point;
+            time_point.m_TimelineValue[static_cast<std::size_t>(GPUQueueType::Graphics)] = timeline_value;
+            return time_point;
+        }
+
+        static GPUTimePoint TransferOnlyTimePoint(std::uint64_t timeline_value)
+        {
+            GPUTimePoint time_point;
+            time_point.m_TimelineValue[static_cast<std::size_t>(GPUQueueType::Transfer)] = timeline_value;
+            return time_point;
+        }
+
+        static GPUTimePoint ComputeOnlyTimePoint(std::uint64_t timeline_value)
+        {
+            GPUTimePoint time_point;
+            time_point.m_TimelineValue[static_cast<std::size_t>(GPUQueueType::Compute)] = timeline_value;
+            return time_point;
+        }
+    };
+
+    struct GPUUsageRecord
+    {
+        std::array<std::atomic_uint64_t, NumGPUQueueTypes> m_TimelineValue = {};
+        void SetQueueTimelineValue(GPUQueueType type, std::uint64_t value) noexcept
+        {
+            m_TimelineValue[static_cast<std::size_t>(type)].fetch_max(value, std::memory_order_relaxed);
+        }
+
+        GPUTimePoint Snapshot() const noexcept
+        {
+            GPUTimePoint current_time;
+
+            for (std::size_t index = 0U; index < NumGPUQueueTypes; ++index)
+            {
+                current_time.m_TimelineValue[index] = m_TimelineValue[index].load(std::memory_order_relaxed);
+            }
+            return current_time;
+        }
+    };
+
     export enum class StaticBufferType
     {
         Vertex,

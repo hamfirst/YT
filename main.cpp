@@ -52,7 +52,7 @@ int main()
     counter.WaitForCompletion();
 
     Vector<WindowRef> windows;
-    for (int i = 0; i < 1; ++i)
+    for (int i = 0; i < 3; ++i)
     {
         WindowInitInfo window_init_info;
         if (WindowRef window_ref = CreateWindow_GetRef(window_init_info))

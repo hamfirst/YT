@@ -9,6 +9,8 @@ import std;
 import vulkan;
 
 import :Types;
+import :RenderTypes;
+import :PresentTracker;
 import :Widget;
 import :Delegate;
 import :ObjectPool;
@@ -32,12 +34,14 @@ namespace YT
         Vector<vk::UniqueSemaphore> m_RenderFinishedSemaphores = {};
         Vector<std::uint64_t> m_FrameSemaphoreValues = {};
         Vector<vk::UniqueCommandBuffer> m_CommandBuffers = {};
+        SharedPtr<PresentTracker> m_PresentTracker = {};
 
         vk::Extent2D m_RequestedExtent = {};
         vk::Extent2D m_SwapChainExtent = {};
         vk::Format m_SwapChainFormat = vk::Format::eUndefined;
 
         bool m_WantsRedraw : 1 = false;
+        bool m_WantsNewSwapChain : 1 = false;
         bool m_AlphaBackground : 1 = false;
         bool m_WasRenderedThisFrame : 1 = false;
 

@@ -50,10 +50,19 @@ namespace YT
     export template<typename T>
     using UniquePtr = std::unique_ptr<T>;
 
+    export template<typename T>
+    using SharedPtr = std::shared_ptr<T>;
+
     export template<typename T, typename... Args>
     UniquePtr<T> MakeUnique(Args&&... args)
     {
         return std::make_unique<T>(std::forward<Args>(args)...);
+    }
+
+    export template<typename T, typename... Args>
+    SharedPtr<T> MakeShared(Args&&... args)
+    {
+        return std::make_shared<T>(std::forward<Args>(args)...);
     }
 
     export template <typename T>
@@ -149,6 +158,22 @@ namespace YT
         bool m_Resizable = false;
 
         bool m_AlphaBackground = true;
+    };
+
+    export template <typename F>
+    class ScopeExit
+    {
+    public:
+        explicit ScopeExit(F && func) noexcept : m_Func(std::forward<F>(func)) {}
+        ScopeExit(const ScopeExit &) = delete;
+        ScopeExit & operator=(const ScopeExit &) = delete;
+        ~ScopeExit() { if (m_Active) m_Func(); }
+
+        void Release() noexcept { m_Active = false; }
+
+    private:
+        F m_Func;
+        bool m_Active = true;
     };
 
 }
