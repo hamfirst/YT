@@ -77,12 +77,12 @@ namespace YT
         return m_QuadBufferTypeId;
     }
 
-    PSOHandle QuadRender::GetQuadConsecutivePSOHandle() const noexcept
+    MaybeInvalid<PSOHandle> QuadRender::GetQuadConsecutivePSOHandle() const noexcept
     {
         return m_ConsecutivePSOHandle;
     }
 
-    PSOHandle QuadRender::GetQuadIndexedPSOHandle() const noexcept
+    MaybeInvalid<PSOHandle> QuadRender::GetQuadIndexedPSOHandle() const noexcept
     {
         return m_IndexedPSOHandle;
     }

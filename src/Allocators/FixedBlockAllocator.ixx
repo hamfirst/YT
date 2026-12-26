@@ -115,7 +115,7 @@ namespace YT
          * @return A pointer to the allocated block, or nullptr if allocation failed
          *         (e.g., if max_size would be exceeded).
          */
-        [[nodiscard]] void * Allocate() noexcept
+        [[nodiscard]] OptionalPtr<void> Allocate() noexcept
         {
             if (m_Head == nullptr)
             {
@@ -618,7 +618,8 @@ namespace YT
 
             m_FixedAllocators.emplace_back(MakeUnique<FixedBlockAllocator<T>>(
                 FixedBlockAllocator<T>::NoGrowth, MaxLocalCachePerThread));
-            m_LocalAllocator = m_FixedAllocators.back().get();
+            s_LocalAllocator = m_FixedAllocators.back().get();
+            s_ReleaseGuard.Init(*this);
         }
 
         /**
@@ -646,6 +647,11 @@ namespace YT
          */
         ~ThreadCachedFixedBlockAllocator() noexcept
         {
+            contract_assert((m_FixedAllocators.empty() ||
+                (m_FixedAllocators.size() == 1 && m_FixedAllocators.front().get() == s_LocalAllocator)) &&
+                "a thread that used this allocator is still running");
+            s_LocalAllocator = nullptr;
+            s_ReleaseGuard.Disarm();
 #ifndef NDEBUG
             s_InstanceCount.fetch_sub(1, std::memory_order_relaxed);
 #endif
@@ -660,9 +666,9 @@ namespace YT
         {
             // Every thread that uses this allocator needs its own cache first (for the coroutine
             // allocator: MakeThreadLocalCoroutineAllocator(), done at the top of each pool's thread main).
-            contract_assert(m_LocalAllocator != nullptr && "MakeLocalAllocator() was not called on this thread");
+            contract_assert(s_LocalAllocator != nullptr && "MakeLocalAllocator() was not called on this thread");
 
-            if (void * local_val = m_LocalAllocator->Allocate())
+            if (void * local_val = s_LocalAllocator->Allocate())
             {
                 return local_val;
             }
@@ -677,9 +683,7 @@ namespace YT
          */
         void Free(void * data) noexcept
         {
-            contract_assert(m_LocalAllocator != nullptr && "MakeLocalAllocator() was not called on this thread");
-
-            if (m_LocalAllocator->Free(data))
+            if (s_LocalAllocator && s_LocalAllocator->Free(data))
             {
                 return;
             }
@@ -755,21 +759,82 @@ namespace YT
          */
         void MakeLocalAllocator() noexcept
         {
-            if (!m_LocalAllocator)
+            if (!s_LocalAllocator)
             {
                 std::lock_guard lock(m_FixedAllocatorMutex);
                 m_FixedAllocators.emplace_back(MakeUnique<FixedBlockAllocator<T>>(FixedBlockAllocator<T>::NoGrowth, MaxLocalCachePerThread));
-                m_LocalAllocator = m_FixedAllocators.back().get();
+                s_LocalAllocator = m_FixedAllocators.back().get();
 
                 for (std::size_t index = 0; index < InitialAllocationPerThread; ++index)
                 {
-                    m_LocalAllocator->Free(m_ThreadAllocator.Allocate());
+                    s_LocalAllocator->Free(m_ThreadAllocator.Allocate());
                 }
+
+                s_ReleaseGuard.Init(*this);
             }
         }
 
+        void Teardown() noexcept
+        {
+            if (!s_LocalAllocator)
+            {
+                return;
+            }
+
+            while (s_LocalAllocator->GetFreeCount() > 0)
+            {
+                void * ptr = s_LocalAllocator->Allocate();
+                m_ThreadAllocator.Free(ptr);
+            }
+
+            {
+                std::lock_guard lock(m_FixedAllocatorMutex);
+                std::erase_if(m_FixedAllocators, [&](const UniquePtr<FixedBlockAllocator<T>> & cache)
+                {
+                    return cache.get() == s_LocalAllocator;
+                });
+            }
+
+            s_LocalAllocator = nullptr;
+        }
+
+        // Makes sure the local thread cache gets torn down
+        class ReleaseGuard
+        {
+        public:
+            ReleaseGuard() noexcept = default;
+
+            ReleaseGuard(const ReleaseGuard &) noexcept = delete;
+            ReleaseGuard(ReleaseGuard &&) noexcept = delete;
+
+            ReleaseGuard & operator=(const ReleaseGuard &) noexcept = delete;
+            ReleaseGuard & operator=(ReleaseGuard &&) noexcept = delete;
+
+            void Init(ThreadCachedFixedBlockAllocator & allocator) noexcept
+            {
+                m_FixedAllocator = &allocator;
+            }
+
+            void Disarm() noexcept
+            {
+                m_FixedAllocator = nullptr;
+            }
+
+            ~ReleaseGuard()
+            {
+                if (m_FixedAllocator)
+                {
+                    m_FixedAllocator->Teardown();
+                }
+            };
+
+        private:
+            ThreadCachedFixedBlockAllocator * m_FixedAllocator = nullptr;
+        };
+
     private:
-        static thread_local FixedBlockAllocator<T> * m_LocalAllocator;  ///< Thread-local allocator
+        static thread_local FixedBlockAllocator<T> * s_LocalAllocator;  ///< Thread-local allocator
+        static thread_local ReleaseGuard s_ReleaseGuard;
 
 #ifndef NDEBUG
         static inline std::atomic_int s_InstanceCount = 0;
@@ -783,5 +848,9 @@ namespace YT
     };
 
     template <typename T, std::size_t InitialAllocationPerThread, std::size_t MaxLocalCachePerThread>
-    thread_local FixedBlockAllocator<T> * ThreadCachedFixedBlockAllocator<T, InitialAllocationPerThread, MaxLocalCachePerThread>::m_LocalAllocator = nullptr;
+    thread_local FixedBlockAllocator<T> * ThreadCachedFixedBlockAllocator<T, InitialAllocationPerThread, MaxLocalCachePerThread>::s_LocalAllocator = nullptr;
+
+    template <typename T, std::size_t InitialAllocationPerThread, std::size_t MaxLocalCachePerThread>
+    thread_local ThreadCachedFixedBlockAllocator<T, InitialAllocationPerThread, MaxLocalCachePerThread>::ReleaseGuard
+        ThreadCachedFixedBlockAllocator<T, InitialAllocationPerThread, MaxLocalCachePerThread>::s_ReleaseGuard;
 }

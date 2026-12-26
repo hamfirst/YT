@@ -9,6 +9,7 @@ import vulkan;
 
 import :Types;
 import :RenderTypes;
+import :GPUTimeline;
 import :StagingBuffer;
 
 namespace YT
@@ -112,10 +113,59 @@ namespace YT
     class ImageBuffer final
     {
     public:
-        ImageBuffer(vk::UniqueDevice & device, vma::UniqueAllocator & allocator,
-            std::uint32_t width, std::uint32_t height, ImageFormat format) :
-            m_Device(device), m_Allocator(allocator), m_Width(width), m_Height(height), m_Format(format)
+        ImageBuffer(vk::UniqueDevice & device, vma::UniqueAllocator & allocator) :
+            m_Device(device), m_Allocator(allocator)
         {
+        }
+
+        ImageBuffer(vk::UniqueDevice & device, vma::UniqueAllocator & allocator,
+            vk::Image non_owning_image, std::uint32_t width, std::uint32_t height, ImageFormat format) :
+            m_Device(device), m_Allocator(allocator), m_Format(format)
+        {
+            SetImageSize(ImageSize {width, height});
+            m_NonOwningImage = non_owning_image;
+
+            vk::ImageViewCreateInfo view_create_info;
+            view_create_info.image = m_NonOwningImage;
+            view_create_info.viewType = vk::ImageViewType::e2D;
+            view_create_info.format = GetVkFormat(format);
+            view_create_info.subresourceRange.aspectMask = vk::ImageAspectFlagBits::eColor;
+            view_create_info.subresourceRange.baseMipLevel = 0;
+            view_create_info.subresourceRange.levelCount = 1;
+            view_create_info.subresourceRange.baseArrayLayer = 0;
+            view_create_info.subresourceRange.layerCount = 1;
+
+            m_ImageView = m_Device->createImageViewUnique(view_create_info, nullptr);
+            if (!m_ImageView)
+            {
+                throw Exception("Could not create image view");
+            }
+
+            CreateSampler();
+        }
+
+        ImageBuffer(const ImageBuffer&) = delete;
+        ImageBuffer(ImageBuffer&&) = delete;
+        ImageBuffer& operator=(const ImageBuffer&) = delete;
+        ImageBuffer& operator=(ImageBuffer&&) = delete;
+        ~ImageBuffer() noexcept = default;
+
+        void SetDescriptorIndex(std::uint32_t index) noexcept
+        {
+            m_DescriptorIndex = index;
+        }
+
+        void CreateImageResources(std::uint32_t width, std::uint32_t height, ImageFormat format)
+        {
+            contract_assert(m_Image.get() == nullptr);
+            contract_assert(m_Format == ImageFormat::Unknown);
+            contract_assert(format != ImageFormat::Unknown);
+
+            contract_assert(width > 0 && height > 0);
+
+            SetImageSize(ImageSize {width, height});
+            m_Format = format;
+
             vk::ImageCreateInfo image_create_info;
             image_create_info.imageType = vk::ImageType::e2D;
             image_create_info.extent.width = width;
@@ -136,7 +186,7 @@ namespace YT
             allocation_create_info.usage = vma::MemoryUsage::eGpuOnly;
 
             auto [allocation, image] =
-                allocator->createImageUnique(image_create_info, allocation_create_info);
+                m_Allocator->createImageUnique(image_create_info, allocation_create_info);
 
             if (!image || !allocation)
             {
@@ -165,40 +215,11 @@ namespace YT
             CreateSampler();
         }
 
-        ImageBuffer(vk::UniqueDevice & device, vma::UniqueAllocator & allocator,
-            vk::Image non_owning_image, std::uint32_t width, std::uint32_t height, ImageFormat format) :
-            m_Device(device), m_Allocator(allocator), m_Width(width), m_Height(height), m_Format(format)
-        {
-            m_NonOwningImage = non_owning_image;
-
-            vk::ImageViewCreateInfo view_create_info;
-            view_create_info.image = m_Image.get();
-            view_create_info.viewType = vk::ImageViewType::e2D;
-            view_create_info.format = GetVkFormat(format);
-            view_create_info.subresourceRange.aspectMask = vk::ImageAspectFlagBits::eColor;
-            view_create_info.subresourceRange.baseMipLevel = 0;
-            view_create_info.subresourceRange.levelCount = 1;
-            view_create_info.subresourceRange.baseArrayLayer = 0;
-            view_create_info.subresourceRange.layerCount = 1;
-
-            m_ImageView = m_Device->createImageViewUnique(view_create_info, nullptr);
-            if (!m_ImageView)
-            {
-                throw Exception("Could not create image view");
-            }
-
-            CreateSampler();
-        }
-
-        ImageBuffer(const ImageBuffer&) = delete;
-        ImageBuffer(ImageBuffer&&) = delete;
-        ImageBuffer& operator=(const ImageBuffer&) = delete;
-        ImageBuffer& operator=(ImageBuffer&&) = delete;
-        ~ImageBuffer() noexcept = default;
-
         [[nodiscard]] vk::ImageMemoryBarrier2 TransitionToLayout(ImageLayout new_layout) noexcept
         {
             contract_assert(new_layout != ImageLayout::Unknown);
+            contract_assert(new_layout != m_Layout);
+
             vk::ImageMemoryBarrier2 memory_barrier;
 
             memory_barrier.oldLayout = GetVkImageLayout(m_Layout);
@@ -226,35 +247,31 @@ namespace YT
 
         struct OwnerTransitionInfo
         {
-            Optional<vk::ImageMemoryBarrier2> m_SrcImageMemoryBarrier;
-            Optional<vk::ImageMemoryBarrier2> m_DstImageMemoryBarrier;
+            Optional<vk::ImageMemoryBarrier2> m_ReleaseBarrier;
+            Optional<vk::ImageMemoryBarrier2> m_AcquireBarrier;
         };
 
-        [[nodiscard]] OwnerTransitionInfo TransitionToOwner(ImageOwner new_owner) noexcept
+        [[nodiscard]] OwnerTransitionInfo TransitionToOwner(ImageOwner new_owner, ImageOwner originating_owner) noexcept
         {
             contract_assert(new_owner != ImageOwner::Unknown);
+            contract_assert(new_owner != m_Owner);
 
             OwnerTransitionInfo info;
             vk::ImageMemoryBarrier2 layout_transition = TransitionToLayout(GetDefaultImageLayoutForOwner(new_owner));
 
-            if (m_Owner == new_owner || m_Owner == ImageOwner::Unknown)
-            {
-                info.m_DstImageMemoryBarrier = layout_transition;
-                return info;
-            }
-
-            layout_transition.srcQueueFamilyIndex = GetVkQueueFamily(m_Owner);
+            layout_transition.srcQueueFamilyIndex = GetVkQueueFamily(m_Owner == ImageOwner::Unknown ? originating_owner : m_Owner);
             layout_transition.dstQueueFamilyIndex = GetVkQueueFamily(new_owner);
 
-            info.m_SrcImageMemoryBarrier = layout_transition;
-            info.m_DstImageMemoryBarrier = layout_transition;
+            info.m_ReleaseBarrier = layout_transition;
+            info.m_AcquireBarrier = layout_transition;
 
-            info.m_SrcImageMemoryBarrier->dstStageMask = vk::PipelineStageFlagBits2::eNone;
-            info.m_SrcImageMemoryBarrier->dstAccessMask = vk::AccessFlagBits2::eNone;
+            info.m_ReleaseBarrier->dstStageMask = vk::PipelineStageFlagBits2::eNone;
+            info.m_ReleaseBarrier->dstAccessMask = vk::AccessFlagBits2::eNone;
 
-            info.m_DstImageMemoryBarrier->srcStageMask = vk::PipelineStageFlagBits2::eNone;
-            info.m_DstImageMemoryBarrier->srcAccessMask = vk::AccessFlagBits2::eNone;
+            info.m_AcquireBarrier->srcStageMask = vk::PipelineStageFlagBits2::eNone;
+            info.m_AcquireBarrier->srcAccessMask = vk::AccessFlagBits2::eNone;
 
+            m_Owner = new_owner;
             return info;
         }
 
@@ -273,14 +290,20 @@ namespace YT
             return m_Sampler.get();
         }
 
-        [[nodiscard]] std::uint32_t GetWidth() const noexcept
+        [[nodiscard]] Optional<ImageSize> GetImageSize() const noexcept
         {
-            return m_Width;
+            std::uint64_t image_size_bits = m_SizeBits.load(std::memory_order_relaxed);
+            if (image_size_bits == 0 || image_size_bits == ImageLoadFailureSentinel)
+            {
+                return {};
+            }
+
+            return std::bit_cast<ImageSize>(image_size_bits);
         }
 
-        [[nodiscard]] std::uint32_t GetHeight() const noexcept
+        void SetImageSize(ImageSize new_size) noexcept
         {
-            return m_Height;
+            m_SizeBits.store(std::bit_cast<std::uint64_t>(new_size), std::memory_order_relaxed);
         }
 
         [[nodiscard]] ImageFormat GetFormat() const noexcept
@@ -293,38 +316,14 @@ namespace YT
             return m_Owner;
         }
 
-        [[nodiscard]] GPUUsageRecord & GetUsageTimePoint() noexcept
+        [[nodiscard]] GPUUsageRecord & GetUsageRecord() noexcept
         {
             return m_UsageRecord;
         }
 
-        [[nodiscard]] const GPUUsageRecord & GetUsageTimePoint() const noexcept
+        [[nodiscard]] const GPUUsageRecord & GetUsageRecord() const noexcept
         {
             return m_UsageRecord;
-        }
-
-        template <typename Visitor>
-        void VisitRenderResources(Visitor && v)
-        {
-            if (m_Image)
-            {
-                v(m_Image);
-            }
-
-            if (m_ImageView)
-            {
-                v(m_ImageView);
-            }
-
-            if (m_Allocation)
-            {
-                v(m_Allocation);
-            }
-
-            if (m_Sampler)
-            {
-                v(m_Sampler);
-            }
         }
 
     private:
@@ -351,9 +350,12 @@ namespace YT
         vma::UniqueAllocation m_Allocation;
         vk::UniqueSampler m_Sampler;
 
-        std::uint32_t m_Width = 0;
-        std::uint32_t m_Height = 0;
-        ImageFormat m_Format = ImageFormat::R8G8B8A8Unorm;
+        static constexpr std::uint64_t ImageLoadFailureSentinel = std::numeric_limits<std::uint64_t>::max();
+
+        std::atomic_uint64_t m_SizeBits = 0;
+        std::uint32_t m_DescriptorIndex = std::numeric_limits<uint32_t>::max();
+
+        ImageFormat m_Format = ImageFormat::Unknown;
         ImageOwner m_Owner = ImageOwner::Unknown;
         ImageLayout m_Layout = ImageLayout::Unknown;
         ImageUsage m_Usage = ImageUsage::Fragment;

@@ -69,7 +69,7 @@ namespace YT
             return m_Data == nullptr || m_Size == 0;
         }
 
-        [[nodiscard]] Span<const std::byte> AsSpan() const noexcept
+        [[nodiscard]] MaybeInvalid<Span<const std::byte>> AsSpan() const noexcept
         {
             return { m_Data, m_Size };
         }

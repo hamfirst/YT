@@ -27,6 +27,7 @@ import :FontManager;
 import :FontLoad;
 import :DeferredFontLoad;
 import :DeferredFontLoadInternal;
+import :WorkerThread;
 
 // Tests for FontManager, FontReference, the FontLoad coroutines and DeferredFontLoad.
 // Needs a real font: uses a common system font and skips every test if none is installed.
@@ -69,6 +70,20 @@ namespace YT
         {
             co_return g_FontManager->CreateFontFromMappedFile(MappedFile(path));
         }
+
+        // Releasing the last reference frees the font on the FreeType thread. That queue runs jobs
+        // pushed from one thread in order, so once a marker job pushed after the releases has run,
+        // every free queued before it has completed.
+        void WaitForPendingFontFrees()
+        {
+            std::atomic_bool done = false;
+            g_FreeTypeThreadQueue.PushWork([&done]()
+            {
+                done.store(true, std::memory_order_release);
+                done.notify_one();
+            });
+            done.wait(false, std::memory_order_acquire);
+        }
     }
 
     class FontTest : public ::testing::Test
@@ -105,6 +120,11 @@ namespace YT
             {
                 GTEST_SKIP() << "no system font found";
             }
+
+            // Fonts released by earlier tests are freed asynchronously. Let those frees finish so a
+            // slot they free can't be handed out in the middle of this test (the slot-reuse checks
+            // assume the only free slot is the one the test itself released).
+            WaitForPendingFontFrees();
         }
 
         static Span<const std::byte> FontBytes() { return s_FontFile.GetData(); }
@@ -197,29 +217,254 @@ namespace YT
         }
     }
 
-    TEST_F(FontTest, DestroyFontWithInvalidHandleIsNoOp)
+    // ---------------------------------------------------------------------------------------------
+    // Reference counting. These detect whether a font's slot was freed by checking if the next font
+    // reuses its index. Frees run on the FreeType thread, so each check after a release first waits
+    // for pending frees; that also gives a wrongly scheduled free the chance to run before a
+    // "still alive" check.
+
+    TEST_F(FontTest, LastReleaseFreesSlot)
     {
-        g_FontManager->DestroyFont(InvalidFontHandle);
-        SUCCEED();
+        FontReference font = g_FontManager->CreateFontFromBorrowedBytes(FontBytes());
+        ASSERT_TRUE(font);
+        const std::uint32_t index = font.GetFontIndex();
+
+        font.Release();
+        EXPECT_FALSE(font);
+        WaitForPendingFontFrees();
+
+        FontReference next = g_FontManager->CreateFontFromBorrowedBytes(FontBytes());
+        ASSERT_TRUE(next);
+        EXPECT_EQ(next.GetFontIndex(), index) << "slot was not freed when the last reference was released";
     }
 
-    // A reference released twice (DestroyFont then the reference's own Release) must not free a
-    // slot that has since been reused by another font.
-    TEST_F(FontTest, StaleHandleDoesNotDestroyReusedSlot)
+    TEST_F(FontTest, CopyKeepsFontAlive)
+    {
+        FontReference original = g_FontManager->CreateFontFromBorrowedBytes(FontBytes());
+        ASSERT_TRUE(original);
+        const std::uint32_t index = original.GetFontIndex();
+
+        FontReference copy = original;
+        EXPECT_TRUE(copy);
+        EXPECT_EQ(copy.GetFontIndex(), index);
+
+        original.Release();
+        original.Release();     // releasing an already-released reference must not drop another count
+        WaitForPendingFontFrees();
+
+        FontReference other = g_FontManager->CreateFontFromBorrowedBytes(FontBytes());
+        ASSERT_TRUE(other);
+        EXPECT_NE(other.GetFontIndex(), index) << "font was destroyed while a copy still held it";
+        EXPECT_TRUE(copy);
+
+        copy.Release();
+        WaitForPendingFontFrees();
+        FontReference reused = g_FontManager->CreateFontFromBorrowedBytes(FontBytes());
+        ASSERT_TRUE(reused);
+        EXPECT_EQ(reused.GetFontIndex(), index) << "slot was not freed when the last copy was released";
+    }
+
+    TEST_F(FontTest, CopyAssignmentKeepsCount)
+    {
+        FontReference a = g_FontManager->CreateFontFromBorrowedBytes(FontBytes());
+        ASSERT_TRUE(a);
+        const std::uint32_t index = a.GetFontIndex();
+
+        FontReference b;
+        b = a;                  // empty <- font
+
+        FontReference & alias = a;
+        a = alias;              // self copy-assignment
+        a = b;                  // both already refer to the same font
+        EXPECT_TRUE(a);
+        EXPECT_TRUE(b);
+
+        FontReference empty;
+        FontReference empty_copy = empty;   // copying an empty reference must not touch a count
+        empty_copy = empty;
+        EXPECT_FALSE(empty_copy);
+
+        a.Release();
+        WaitForPendingFontFrees();
+        FontReference other = g_FontManager->CreateFontFromBorrowedBytes(FontBytes());
+        ASSERT_TRUE(other);
+        EXPECT_NE(other.GetFontIndex(), index) << "b should still be holding the font";
+
+        b.Release();
+        WaitForPendingFontFrees();
+        FontReference reused = g_FontManager->CreateFontFromBorrowedBytes(FontBytes());
+        ASSERT_TRUE(reused);
+        EXPECT_EQ(reused.GetFontIndex(), index) << "slot was not freed when the last reference was released";
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // CreateFromHandle: turning a handle back into a reference only succeeds while the font is alive.
+
+    TEST_F(FontTest, CreateFromInvalidHandleFails)
+    {
+        EXPECT_FALSE(g_FontManager->CreateFromHandle(InvalidFontHandle));
+    }
+
+    TEST_F(FontTest, CreateFromHandleAddsReference)
+    {
+        FontReference original = g_FontManager->CreateFontFromBorrowedBytes(FontBytes());
+        ASSERT_TRUE(original);
+        const std::uint32_t index = original.GetFontIndex();
+
+        FontReference from_handle = g_FontManager->CreateFromHandle(original.GetHandle());
+        ASSERT_TRUE(from_handle);
+        EXPECT_EQ(from_handle.GetFontIndex(), index);
+
+        original.Release();
+        WaitForPendingFontFrees();
+        FontReference other = g_FontManager->CreateFontFromBorrowedBytes(FontBytes());
+        ASSERT_TRUE(other);
+        EXPECT_NE(other.GetFontIndex(), index) << "the reference from CreateFromHandle did not keep the font alive";
+
+        from_handle.Release();
+        WaitForPendingFontFrees();
+        FontReference reused = g_FontManager->CreateFontFromBorrowedBytes(FontBytes());
+        ASSERT_TRUE(reused);
+        EXPECT_EQ(reused.GetFontIndex(), index) << "the reference from CreateFromHandle leaked a count";
+    }
+
+    // After the last release the count is 0, so CreateFromHandle must fail even if the queued free
+    // has not run yet, rather than reviving a font that is about to be destroyed.
+    TEST_F(FontTest, CreateFromHandleFailsAfterLastRelease)
+    {
+        FontReference font = g_FontManager->CreateFontFromBorrowedBytes(FontBytes());
+        ASSERT_TRUE(font);
+        const FontHandle handle = font.GetHandle();
+
+        font.Release();
+        EXPECT_FALSE(g_FontManager->CreateFromHandle(handle)) << "revived a font whose last reference was released";
+
+        WaitForPendingFontFrees();
+        EXPECT_FALSE(g_FontManager->CreateFromHandle(handle));
+    }
+
+    // A handle kept after its font was freed must not resolve to a new font that reuses the slot.
+    TEST_F(FontTest, StaleHandleDoesNotResolveToReusedSlot)
     {
         FontReference first = g_FontManager->CreateFontFromBorrowedBytes(FontBytes());
         ASSERT_TRUE(first);
         const FontHandle stale = first.GetHandle();
+        const std::uint32_t index = first.GetFontIndex();
         first.Release();
+        WaitForPendingFontFrees();
 
         FontReference second = g_FontManager->CreateFontFromBorrowedBytes(FontBytes());
         ASSERT_TRUE(second);
+        EXPECT_EQ(second.GetFontIndex(), index) << "expected the freed slot to be reused";
 
-        g_FontManager->DestroyFont(stale);   // stale generation: must be ignored
+        EXPECT_FALSE(g_FontManager->CreateFromHandle(stale)) << "a stale handle resolved to the font now in its slot";
+        EXPECT_TRUE(g_FontManager->CreateFromHandle(second.GetHandle()));
+    }
 
-        FontReference third = g_FontManager->CreateFontFromBorrowedBytes(FontBytes());
-        ASSERT_TRUE(third);
-        EXPECT_NE(second.GetFontIndex(), third.GetFontIndex()) << "the stale handle freed a live font's slot";
+    // Several threads copy and release references to one font while the original owner drops its
+    // reference. The font must stay alive while any reference exists, and be freed exactly once after
+    // the last one: a lost increment frees it early, a lost decrement leaks it.
+    TEST_F(FontTest, ConcurrentCopiesAndReleasesFreeOnce)
+    {
+        constexpr int NumThreads = 4;
+        constexpr int Iterations = 20000;
+
+        FontReference owner = g_FontManager->CreateFontFromBorrowedBytes(FontBytes());
+        ASSERT_TRUE(owner);
+        const FontHandle handle = owner.GetHandle();
+        const std::uint32_t index = owner.GetFontIndex();
+
+        // The main thread keeps one reference until the workers finish, so the font must stay alive
+        // for the whole run; the workers each start from their own copy (you can only copy from a
+        // reference you hold).
+        FontReference keeper = owner;
+        std::vector<FontReference> seeds(NumThreads, owner);
+
+        std::atomic_bool go = false;
+        std::atomic_int finished = 0;
+        std::vector<std::thread> threads;
+        for (int thread_index = 0; thread_index < NumThreads; ++thread_index)
+        {
+            threads.emplace_back([&, thread_index]()
+            {
+                FontReference mine = std::move(seeds[thread_index]);
+                while (!go.load(std::memory_order_acquire)) {}
+
+                for (int i = 0; i < Iterations; ++i)
+                {
+                    FontReference copy = mine;
+                    FontReference assigned;
+                    assigned = copy;
+                    copy.Release();
+                }
+
+                mine.Release();
+                finished.fetch_add(1, std::memory_order_release);
+            });
+        }
+
+        go.store(true, std::memory_order_release);
+        owner.Release();
+
+        // No ASSERT inside the loop: returning early with the workers still joinable would terminate
+        // the process instead of reporting the failure.
+        int alive_checks = 0;
+        bool freed_early = false;
+        while (!freed_early && finished.load(std::memory_order_acquire) < NumThreads)
+        {
+            freed_early = !g_FontManager->CreateFromHandle(handle);
+            ++alive_checks;
+        }
+
+        for (std::thread & thread : threads)
+        {
+            thread.join();
+        }
+
+        EXPECT_FALSE(freed_early) << "font was freed while references to it still existed";
+        EXPECT_GT(alive_checks, 0);
+        EXPECT_TRUE(g_FontManager->CreateFromHandle(handle)) << "font was freed while the keeper still held it";
+
+        keeper.Release();
+        WaitForPendingFontFrees();
+
+        EXPECT_FALSE(g_FontManager->CreateFromHandle(handle)) << "font outlived its last reference";
+        FontReference reused = g_FontManager->CreateFontFromBorrowedBytes(FontBytes());
+        ASSERT_TRUE(reused);
+        EXPECT_EQ(reused.GetFontIndex(), index) << "slot was not freed after the last reference was released";
+    }
+
+    // Releasing the last reference queues the free on the FreeType thread. Destroying the manager while
+    // that free is still queued must wait for it rather than freeing the table out from under it.
+    TEST_F(FontTest, ManagerShutdownWaitsForPendingFree)
+    {
+        // Hold the FreeType thread so the free stays queued until the test lets it run.
+        std::atomic_bool release_freetype_thread = false;
+        g_FreeTypeThreadQueue.PushWork([&release_freetype_thread]()
+        {
+            release_freetype_thread.wait(false, std::memory_order_acquire);
+        });
+
+        FontReference font = g_FontManager->CreateFontFromBorrowedBytes(FontBytes());
+        ASSERT_TRUE(font);
+        font.Release();     // queues the free behind the blocking job
+
+        std::atomic_bool reset_done = false;
+        std::thread resetter([&reset_done]()
+        {
+            g_FontManager.reset();
+            reset_done.store(true, std::memory_order_release);
+        });
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        EXPECT_FALSE(reset_done.load(std::memory_order_acquire)) << "the manager was destroyed while a free was still queued";
+
+        release_freetype_thread.store(true, std::memory_order_release);
+        release_freetype_thread.notify_one();
+        resetter.join();
+        EXPECT_TRUE(reset_done.load(std::memory_order_acquire));
+
+        ASSERT_TRUE(FontManager::CreateFontManager());
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -359,6 +604,7 @@ namespace YT
             }
 
             ASSERT_EQ(g_DeferredFontLoadHead, nullptr) << "a previous test left pending deferred loads";
+            ASSERT_EQ(g_DeferredFontTeardownHead, nullptr) << "a started deferred load did not unlink itself when destroyed";
             g_DeferredFontLoadState = DeferredFontLoadState::PreStartup;
             GTEST_FLAG_SET(death_test_style, "threadsafe");   // worker threads are running
         }
@@ -381,8 +627,30 @@ namespace YT
         EXPECT_TRUE(*from_file);
         EXPECT_TRUE(*from_memory);
         EXPECT_FALSE(*from_missing);
-        // Not tested: DeferredFontLoad::operator-> returns `const FontReference &` rather than a pointer,
-        // so `from_file->GetFontIndex()` doesn't compile ("result of operator->() yields non-pointer result").
+
+        EXPECT_TRUE(from_file->IsValid());
+        EXPECT_EQ(from_file->GetFontIndex(), (*from_file).GetFontIndex());
+        EXPECT_FALSE(from_missing->IsValid());
+    }
+
+    // The manager releases the deferred fonts' references when it is destroyed, so they aren't reported
+    // as leaks and the loads' own destructors (at static destruction, for real globals) have nothing
+    // left to release.
+    TEST_F(DeferredFontLoadTest, ManagerReleasesDeferredFonts)
+    {
+        DeferredFontLoad load(FontBytes());
+        DeferredFontLoadInternal::Start();
+        DeferredFontLoadInternal::Finalize();
+        ASSERT_TRUE(*load);
+
+        testing::internal::CaptureStdout();
+        g_FontManager.reset();
+        const std::string output = testing::internal::GetCapturedStdout();
+
+        EXPECT_FALSE(*load) << "the manager did not release the deferred font's reference";
+        EXPECT_EQ(output.find("Leaked font"), std::string::npos) << "deferred font reported as leaked: " << output;
+
+        ASSERT_TRUE(FontManager::CreateFontManager());
     }
 
     TEST_F(DeferredFontLoadTest, StartWithNothingPending)
@@ -390,14 +658,6 @@ namespace YT
         DeferredFontLoadInternal::Start();
         DeferredFontLoadInternal::Finalize();
         EXPECT_EQ(g_DeferredFontLoadState, DeferredFontLoadState::Finalized);
-    }
-
-    TEST_F(DeferredFontLoadTest, FinalizeThroughManager)
-    {
-        DeferredFontLoad load(FontBytes());
-        DeferredFontLoadInternal::Start();
-        g_FontManager->FinalizeDeferredFontLoads();
-        EXPECT_TRUE(*load);
     }
 
     // Loads destroyed before Start unlink themselves; the rest of the list is still loaded.

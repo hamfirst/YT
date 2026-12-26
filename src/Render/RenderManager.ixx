@@ -9,6 +9,7 @@ import vulkan;
 
 import :Types;
 import :RenderTypes;
+import :GPUTimeline;
 import :WindowResource;
 import :BlockTable;
 import :TransientBuffer;
@@ -20,7 +21,7 @@ import :BitAllocator;
 import :ObjectPool;
 import :DeferredDelete;
 import :Delegate;
-import :CoroEvent;
+import :CoroGate;
 import :TransferManager;
 
 namespace YT
@@ -87,29 +88,39 @@ namespace YT
         BufferTypeId GetGlobalBufferTypeId() const noexcept;
         BufferTypeId GetIndexBufferTypeId() const noexcept;
 
-        BufferDataHandle WriteToBuffer(BufferTypeId buffer_type_id, void * data, std::uint32_t data_size) noexcept;
+        MaybeInvalid<BufferDataHandle> WriteToBuffer(BufferTypeId buffer_type_id, void * data, std::uint32_t data_size) noexcept;
 
         [[nodiscard]] MaybeInvalid<Pair<std::byte *, BufferDataHandle>> ReserveBufferSpace(
             BufferTypeId buffer_type_id, std::uint32_t buffer_size) noexcept;
 
         void CreateInternalTextures() noexcept;
 
-        [[nodiscard]] MaybeInvalid<ImageReference> CreateImage(const Span<const std::byte>& image_file_data) noexcept;
+        [[nodiscard]] MaybeInvalid<ImageReference> CreateImage();
         [[nodiscard]] MaybeInvalid<ImageReference> CreateImageFromPixels(
-            const Span<const std::byte>& data, std::uint32_t width, std::uint32_t height, ImageFormat format) noexcept;
+            OpaqueBuffer && data, std::uint32_t width, std::uint32_t height, ImageFormat format) noexcept;
 
         [[nodiscard]] MaybeInvalid<ImageReference> CreateImageFromNativeHandle(
             std::uint64_t native_handle, std::uint32_t width, std::uint32_t height) noexcept;
 
-        void FinalizeDeferredImageLoad() noexcept;
-        void DestroyImage(ImageHandle handle) noexcept;
+        [[nodiscard]] bool SetImagePixels(ImageHandle image_handle,
+            OpaqueBuffer && buffer, std::uint32_t width, std::uint32_t height, ImageFormat format);
 
-        [[nodiscard]] const ImageReference & GetWhiteImageReference() const noexcept { return m_WhiteImage; }
-        [[nodiscard]] const ImageReference & GetBlackImageReference() const noexcept { return m_BlackImage; }
+        [[nodiscard]] TransferManager & GetTransferManager();
+
+        void FinalizeDeferredImageLoad() noexcept;
+        void RetireImage(ImageHandle handle) noexcept;
+        [[nodiscard]] Optional<ImageSize> GetImageSize(ImageHandle handle) const noexcept;
+        void SetImageSize(ImageHandle handle, ImageSize new_size) noexcept;
+        [[nodiscard]] bool IsImageLoaded(ImageHandle handle) const noexcept;
+
+        [[nodiscard]] MaybeInvalid<const ImageReference &> GetWhiteImageReference() const noexcept { return m_WhiteImage; }
+        [[nodiscard]] MaybeInvalid<const ImageReference &> GetBlackImageReference() const noexcept { return m_BlackImage; }
 
         void RegisterRenderGlobals();
 
-        CoroEvent & GetImageGenerationReadyEvent() noexcept { return m_ImageGenerationReadyEvent; }
+        static void InitImageGenerationReadyGate() noexcept;
+        static void CleanupImageGenerationReadyGate() noexcept;
+        static CoroGate & GetImageGenerationReadyGate() noexcept;
 
         template <typename Callback>
         void PushDeferredDeleteCallback(const GPUTimePoint & timeline_values, Callback && callback)
@@ -190,7 +201,9 @@ namespace YT
         bool CompleteCommandBufferForPresent(const WindowResource & resource) noexcept;
         bool PresentWindow(WindowResource & resource) noexcept;
 
-        bool SubmitImageUploadCommandBuffer() noexcept;
+        void ProcessPendingImageDescriptors() noexcept;
+        void ProcessImageRetireRequests() noexcept;
+        void ProcessDeferredDeletes(const GPUTimePoint & time_point) noexcept;
 
         std::uint64_t AllocateTimelineSemaphoreValue() noexcept;
 
@@ -252,20 +265,10 @@ namespace YT
         ImageReference m_WhiteImage;
         ImageReference m_BlackImage;
 
-        CoroEvent m_ImageGenerationReadyEvent;
-
-        struct ImageTransferInfo
-        {
-            ImageHandle m_ImageHandle;
-            vk::Image m_Image = nullptr;
-            std::uint32_t m_Width = 0;
-            std::uint32_t m_Height = 0;
-        };
-
-        Vector<vk::ImageMemoryBarrier2> m_ImagePreTransferMemoryBarriers;
-        Vector<ImageTransferInfo> m_ImageTransferInfos;
-        Vector<UniquePtr<StagingBuffer>> m_ImageTransferStagingBuffers;
-        Vector<vk::ImageMemoryBarrier2> m_ImagePostTransferMemoryBarriers;
+        Mutex m_ImageDestroyMutex;
+        Vector<ImageHandle> m_ImageDestroyQueue;
+        Vector<ImageHandle> m_BlockedImageDestroys;
+        LockingVector<ImageHandle> m_PendingDescriptorWrites;
 
         // Frame resources
         struct FrameResource
@@ -275,7 +278,6 @@ namespace YT
             vk::DescriptorSet m_BufferDescriptorSet;
         };
 
-        static constexpr int FrameResourceCount = 3;
         std::array<FrameResource, FrameResourceCount> m_FrameResources;
         std::uint64_t m_FrameIndex = 0;
 

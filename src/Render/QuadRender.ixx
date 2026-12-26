@@ -17,8 +17,8 @@ namespace YT
         explicit QuadRender(const ApplicationInitInfo & init_info);
 
         [[nodiscard]] BufferTypeId GetQuadBufferTypeId() const noexcept;
-        [[nodiscard]] PSOHandle GetQuadConsecutivePSOHandle() const noexcept;
-        [[nodiscard]] PSOHandle GetQuadIndexedPSOHandle() const noexcept;
+        [[nodiscard]] MaybeInvalid<PSOHandle> GetQuadConsecutivePSOHandle() const noexcept;
+        [[nodiscard]] MaybeInvalid<PSOHandle> GetQuadIndexedPSOHandle() const noexcept;
 
         QuadRenderTypeId RegisterQuadShader(const StringView & function_name, const StringView & shader_code) noexcept;
 

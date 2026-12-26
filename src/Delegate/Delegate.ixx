@@ -288,7 +288,6 @@ namespace YT
                         }
                         else
                         {
-                            FatalPrint("Callback list is empty and cannot create default return value");
                             throw Exception("Delegate callback list is empty");
                         }
                     }

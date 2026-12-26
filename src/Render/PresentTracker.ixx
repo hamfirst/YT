@@ -113,7 +113,7 @@ namespace YT
             return true;
         }
 
-        [[nodiscard]] vk::Fence BeginPresent(vk::Device device) noexcept
+        [[nodiscard]] MaybeInvalid<vk::Fence> BeginPresent(vk::Device device) noexcept
         {
             std::uint64_t slot = m_NextPresentId % m_Fences.size();
             vk::Fence fence = m_Fences[slot].get();

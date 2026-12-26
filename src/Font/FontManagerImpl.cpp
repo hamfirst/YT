@@ -18,6 +18,7 @@ import :BlockTable;
 import :FileMapper;
 import :DeferredFontLoad;
 import :DeferredFontLoadInternal;
+import :WorkerThread;
 
 namespace YT
 {
@@ -170,6 +171,18 @@ namespace YT
 
     FontManager::~FontManager()
     {
+        DeferredFontLoad::ReleaseAll(this);
+        for (std::uint32_t pending_frees = m_PendingFrees.load(std::memory_order_acquire); pending_frees != 0;
+            pending_frees = m_PendingFrees.load(std::memory_order_acquire))
+        {
+            m_PendingFrees.wait(pending_frees, std::memory_order_acquire);
+        }
+
+        m_FontTable.VisitAllHandles([&](const BlockTableHandle &)
+        {
+            Print("Leaked font during teardown");
+        });
+
         m_FontTable.Clear();
         if (m_Library != nullptr)
         {
@@ -178,7 +191,7 @@ namespace YT
         }
     }
 
-    FontReference FontManager::CreateFontFromBytes(OwnedBuffer && buffer) noexcept
+    MaybeInvalid<FontReference> FontManager::CreateFontFromBytes(OwnedBuffer && buffer) noexcept
     {
         if (m_Library == nullptr || buffer.empty())
         {
@@ -201,10 +214,10 @@ namespace YT
 
         const FontHandle font_handle = MakeCustomBlockTableHandle<FontHandle>(raw);
         const std::uint32_t font_index = FontTable::GetHandleIndex(font_handle);
-        return FontReference(font_handle, font_index);
+        return FontReference(font_handle, font_index, m_FontTable.GetGenerationPointer(font_handle));
     }
 
-    FontReference FontManager::CreateFontFromBorrowedBytes(const Span<const std::byte> & data) noexcept
+    MaybeInvalid<FontReference> FontManager::CreateFontFromBorrowedBytes(const Span<const std::byte> & data) noexcept
     {
         if (m_Library == nullptr || data.empty())
         {
@@ -227,18 +240,17 @@ namespace YT
 
         const FontHandle font_handle = MakeCustomBlockTableHandle<FontHandle>(raw);
         const std::uint32_t font_index = FontTable::GetHandleIndex(font_handle);
-        return FontReference(font_handle, font_index);
+        return FontReference(font_handle, font_index, m_FontTable.GetGenerationPointer(font_handle));
     }
 
-    FontReference FontManager::CreateFontFromMappedFile(MappedFile && mapped_file) noexcept
+    MaybeInvalid<FontReference> FontManager::CreateFontFromMappedFile(MappedFile && mapped_file) noexcept
     {
         if (m_Library == nullptr || mapped_file.GetData().empty())
         {
             return {};
         }
 
-        const BlockTableHandle raw =
-            m_FontTable.AllocateHandle(m_Library, std::move(mapped_file));
+        const BlockTableHandle raw = m_FontTable.AllocateHandle(m_Library, std::move(mapped_file));
 
         if (raw == InvalidBlockTableHandle)
         {
@@ -254,15 +266,30 @@ namespace YT
 
         const FontHandle font_handle = MakeCustomBlockTableHandle<FontHandle>(raw);
         const std::uint32_t font_index = FontTable::GetHandleIndex(font_handle);
-        return FontReference(font_handle, font_index);
+        return FontReference(font_handle, font_index, m_FontTable.GetGenerationPointer(font_handle));
     }
 
-    void FontManager::DestroyFont(FontHandle handle) noexcept
+    MaybeInvalid<FontReference> FontManager::CreateFromHandle(const FontHandle & handle) noexcept
     {
-        if (static_cast<BlockTableHandle>(handle) != InvalidBlockTableHandle)
+        BlockTableGenerationRefCount * ref_count = m_FontTable.GetGenerationPointer(handle);
+        if (ref_count == nullptr || !ref_count->IncRef(handle.m_Generation))
+        {
+            return {};
+        }
+        return FontReference(handle, FontTable::GetHandleIndex(handle), ref_count, FontReference::AdoptRefTag{});
+    }
+
+    void FontManager::ReleaseFont(FontHandle handle) noexcept
+    {
+        m_PendingFrees.fetch_add(1, std::memory_order_relaxed);
+        g_FreeTypeThreadQueue.PushWork([this, handle]()
         {
             m_FontTable.ReleaseHandle(handle);
-        }
+            if (m_PendingFrees.fetch_sub(1, std::memory_order_release) == 1)
+            {
+                m_PendingFrees.notify_all();
+            }
+        });
     }
 
     void FontManager::FinalizeDeferredFontLoads() noexcept

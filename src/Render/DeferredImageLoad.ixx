@@ -36,9 +36,9 @@ namespace YT
 
         ~DeferredImageLoad();
 
-        operator const ImageReference & () const noexcept;
-        const ImageReference & operator -> () const noexcept;
-        const ImageReference & operator * () const noexcept;
+        operator MaybeInvalid<const ImageReference &> () const noexcept;
+        const ImageReference * operator -> () const noexcept;
+        MaybeInvalid<const ImageReference &> operator * () const noexcept;
 
     protected:
         friend class DeferredImageLoadInternal;
@@ -48,13 +48,12 @@ namespace YT
 
     protected:
 
-        Coro<void, ThreadContextType::AnyThread> AsyncLoad();
+        InlineTask<> AsyncLoad();
 
     private:
         Span<const std::byte> m_ImageData;
         String m_FileName;
 
-        Optional<ImageLoadInfo> m_ImageLoadInfo;
         ImageReference m_ImageRef;
 
         DeferredImageLoad * m_Next = nullptr;

@@ -36,7 +36,7 @@ namespace YT
         }
     }
 
-    const ImageReference & Drawer::GetDefaultImageReference() noexcept
+    MaybeInvalid<const ImageReference &> Drawer::GetDefaultImageReference() noexcept
     {
         return g_RenderManager->GetWhiteImageReference();
     }
@@ -56,7 +56,7 @@ namespace YT
             .m_EndTX = glm::vec2(1, 1),
             .m_Color = color,
             .m_Mode = 0,
-            .m_Texture = image_reference ? image_reference.GetImageIndex() : GetDefaultImageReference().GetImageIndex(),
+            .m_Texture = image_reference.IsLoaded() ? image_reference.GetImageIndex() : GetDefaultImageReference().GetImageIndex(),
             .m_ExtraData = 0,
         };
 

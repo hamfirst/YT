@@ -2,6 +2,7 @@ module YT:DeferredFontLoadInternal;
 
 import std;
 
+import :FontTypes;
 import :DeferredFontLoad;
 
 namespace YT

@@ -16,26 +16,29 @@ namespace YT
     {
     public:
         ImageReference() noexcept = default;
-        ImageReference(ImageHandle handle, std::uint32_t width, std::uint32_t height, std::uint32_t image_index) noexcept;
+        ImageReference(ImageHandle handle, std::uint32_t image_index) noexcept;
         ImageReference(const ImageReference&) = delete;
         ImageReference(ImageReference&& rhs) noexcept;
         ImageReference& operator=(const ImageReference&) = delete;
         ImageReference& operator=(ImageReference&& rhs) noexcept;
         ~ImageReference() noexcept;
 
-        [[nodiscard]] ImageHandle GetHandle() const noexcept;
-        [[nodiscard]] std::uint32_t GetWidth() const noexcept;
-        [[nodiscard]] std::uint32_t GetHeight() const noexcept;
-        [[nodiscard]] std::uint32_t GetImageIndex() const noexcept;
+        [[nodiscard]] MaybeInvalid<ImageHandle> GetHandle() const noexcept;
+        [[nodiscard]] Optional<ImageSize> GetSize() const noexcept;
+        [[nodiscard]] MaybeInvalid<std::uint32_t> GetImageIndex() const noexcept;
 
-        operator bool() const noexcept;
+        [[nodiscard]] bool IsLoaded() const noexcept;
+
+        [[nodiscard]] operator bool() const noexcept;
 
         void Release();
 
     private:
+
+    private:
         ImageHandle m_Handle = InvalidImageHandle;
-        std::uint32_t m_Width = 0;
-        std::uint32_t m_Height = 0;
         std::uint32_t m_ImageIndex = std::numeric_limits<std::uint32_t>::max();
+        mutable Optional<ImageSize> m_CachedSize;
+        mutable bool m_CachedIsLoaded = false;
     };
 }

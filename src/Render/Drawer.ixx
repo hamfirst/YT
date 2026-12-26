@@ -21,7 +21,7 @@ namespace YT
 
         void DrawRaw(PSOHandle pso_handle, std::uint32_t num_verts) noexcept;
 
-        static const ImageReference & GetDefaultImageReference() noexcept;
+        static MaybeInvalid<const ImageReference &> GetDefaultImageReference() noexcept;
 
         void DrawQuad(glm::vec2 start, glm::vec2 size, glm::vec4 color, const ImageReference & image_reference = GetDefaultImageReference()) noexcept;
 

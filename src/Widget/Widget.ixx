@@ -1,7 +1,5 @@
 module;
 
-#include <cstddef>
-
 export module YT:Widget;
 
 import std;
@@ -25,6 +23,8 @@ namespace YT
     {
         WidgetStorageBase m_Base;
         alignas(WidgetClass) std::byte m_Data[sizeof(WidgetClass)];
+
+        static constexpr std::size_t WidgetDataOffset = std::meta::offset_of(^^WidgetStorage<WidgetClass>::m_Data).bytes;
     };
 
     export class WidgetBase;
@@ -42,7 +42,7 @@ namespace YT
     private:
         explicit WidgetRef(WidgetClass * widget) : m_Widget(widget)
         {
-            std::byte * storage_start = reinterpret_cast<std::byte *>(m_Widget) - offsetof(WidgetStorage<WidgetClass>, m_Data);
+            std::byte * storage_start = reinterpret_cast<std::byte *>(m_Widget) - WidgetStorage<WidgetClass>::WidgetDataOffset;
             auto * storage = reinterpret_cast<WidgetStorage<WidgetClass> *>(storage_start);
 
             m_Storage = &storage->m_Base;
@@ -59,6 +59,12 @@ namespace YT
             m_Deleter = deleter;
 
             IncRef();
+        }
+
+        enum class AdoptRefTag : std::uint32_t { };
+        WidgetRef(WidgetClass * widget, WidgetStorageBase * storage, WidgetDeleter deleter, AdoptRefTag) noexcept
+            : m_Storage(storage), m_Widget(widget), m_Deleter(deleter)
+        {
         }
 
     public:
@@ -153,12 +159,12 @@ namespace YT
             return m_Widget;
         }
 
-        WidgetClass * operator -> () noexcept
+        OptionalPtr<WidgetClass> operator -> () noexcept
         {
             return m_Widget;
         }
 
-        const WidgetClass * operator -> () const noexcept
+        OptionalPtr<const WidgetClass> operator -> () const noexcept
         {
             return m_Widget;
         }
@@ -268,9 +274,7 @@ namespace YT
 
             if (m_Storage->m_GenerationAndRefCountPtr->IncRef(m_Generation))
             {
-                WidgetRef<WidgetClass> ref(m_Widget, m_Storage, m_Deleter);
-                m_Storage->m_GenerationAndRefCountPtr->DecRefNoValidation();
-
+                WidgetRef<WidgetClass> ref(m_Widget, m_Storage, m_Deleter, typename WidgetRef<WidgetClass>::AdoptRefTag{});
                 return ref;
             }
 
@@ -375,9 +379,12 @@ namespace YT
         }
 
     public:
+
         void operator delete (void * ptr) noexcept
         {
-            auto storage = static_cast<WidgetStorage<MyWidgetClass> *>(ptr);
+            auto * storage_start = static_cast<std::byte *>(ptr) - WidgetStorage<MyWidgetClass>::WidgetDataOffset;
+            auto * storage = reinterpret_cast<WidgetStorage<MyWidgetClass> *>(storage_start);
+
             GetWidgetStorage().ReleaseHandle(storage->m_Base.m_Handle);
         }
 

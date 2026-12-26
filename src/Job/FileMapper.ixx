@@ -26,9 +26,9 @@ namespace YT
 
         ~MappedFile() noexcept;
 
-        [[nodiscard]] Span<const std::byte> GetData() const noexcept;
+        [[nodiscard]] MaybeInvalid<Span<const std::byte>> GetData() const noexcept;
 
-        [[nodiscard]] StringView AsStringView() const noexcept;
+        [[nodiscard]] MaybeInvalid<StringView> AsStringView() const noexcept;
 
     private:
 
@@ -87,7 +87,7 @@ namespace YT
 
     UniquePtr<FileMapper> g_FileMapper;
 
-    export Coro<MappedFile, ThreadContextType::FileMapper> MapFileAsync(StringView file_name)
+    export Coro<MaybeInvalid<MappedFile>, ThreadContextType::FileMapper> MapFileAsync(StringView file_name)
     {
         co_return MappedFile(file_name);
     }

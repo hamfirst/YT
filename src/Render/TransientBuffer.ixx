@@ -105,7 +105,7 @@ namespace YT
             return true;
         }
 
-        std::uint64_t WriteData(const void * data, std::size_t size) noexcept
+        MaybeInvalid<std::uint64_t> WriteData(const void * data, std::size_t size) noexcept
         {
             if (!m_Ptr)
             {

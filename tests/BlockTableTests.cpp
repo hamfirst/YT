@@ -704,3 +704,141 @@ TEST_F(BlockTableTest, ConcurrentFirstBlockCreation)
         ASSERT_EQ(std::ranges::adjacent_find(indices), indices.end()) << "duplicate slot in round " << round;
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// UniquifyHandle: gives the slot a new generation so every other copy of the handle stops
+// resolving, while the object and the slot stay alive for the holder of the new handle.
+// ---------------------------------------------------------------------------------------------
+
+TEST_F(BlockTableTest, UniquifyHandleInvalidatesOtherCopies)
+{
+    BlockTable<TestObject, 64, 4> table;
+    TestObject::ResetCounters();
+
+    BlockTableHandle handle = table.AllocateHandle(42);
+    const BlockTableHandle copy = handle;
+    TestObject * const object = table.ResolveHandle(handle);
+    ASSERT_TRUE(object);
+
+    ASSERT_TRUE(table.UniquifyHandle(handle));
+    EXPECT_NE(handle.m_Generation, copy.m_Generation);
+    EXPECT_EQ(handle.m_BlockIndex, copy.m_BlockIndex);
+    EXPECT_EQ(handle.m_ElemIndex, copy.m_ElemIndex);
+
+    EXPECT_FALSE(table.ResolveHandle(copy)) << "the old copy must stop resolving";
+    EXPECT_EQ(table.ResolveHandle(handle), object) << "the new handle must resolve to the same object";
+    EXPECT_EQ(object->value, 42);
+
+    EXPECT_FALSE(table.ReleaseHandle(copy)) << "the old copy must not be able to release the slot";
+    EXPECT_EQ(TestObject::destructor_count, 0) << "uniquifying must not destroy the object";
+}
+
+TEST_F(BlockTableTest, UniquifiedHandleReleasesAndSlotIsReused)
+{
+    using Table = BlockTable<TestObject, 64, 4>;     // alias: template commas would split the EXPECT_ macro arguments
+    Table table;
+    TestObject::ResetCounters();
+
+    BlockTableHandle handle = table.AllocateHandle(7);
+    const std::uint32_t slot = Table::GetHandleIndex(handle);
+    ASSERT_TRUE(table.UniquifyHandle(handle));
+
+    EXPECT_TRUE(table.ReleaseHandle(handle));
+    EXPECT_EQ(TestObject::destructor_count, 1);
+    EXPECT_FALSE(table.ResolveHandle(handle));
+
+    BlockTableHandle reused = table.AllocateHandle(8);
+    EXPECT_EQ(Table::GetHandleIndex(reused), slot) << "the freed slot should be reused";
+    EXPECT_NE(reused.m_Generation, handle.m_Generation);
+    EXPECT_FALSE(table.ResolveHandle(handle)) << "the uniquified handle must not resolve to the new occupant";
+    ASSERT_TRUE(table.ResolveHandle(reused));
+    EXPECT_EQ(table.ResolveHandle(reused)->value, 8);
+}
+
+TEST_F(BlockTableTest, UniquifyStaleOrInvalidHandleFails)
+{
+    constexpr int BlockCount = 4;
+    BlockTable<int, 64, BlockCount> table;
+
+    BlockTableHandle live = table.AllocateHandle(1);
+    BlockTableHandle stale = live;
+    ASSERT_TRUE(table.UniquifyHandle(live));
+
+    // A copy made before uniquifying is stale: it must fail and stay unchanged
+    const BlockTableHandle stale_before = stale;
+    EXPECT_FALSE(table.UniquifyHandle(stale));
+    EXPECT_EQ(stale, stale_before);
+
+    // Invalid, released and out-of-range handles
+    BlockTableHandle invalid = InvalidBlockTableHandle;
+    EXPECT_FALSE(table.UniquifyHandle(invalid));
+
+    BlockTableHandle released = table.AllocateHandle(2);
+    ASSERT_TRUE(table.ReleaseHandle(released));
+    EXPECT_FALSE(table.UniquifyHandle(released)) << "a released (free) slot must not get a generation back";
+
+    // A free slot has generation 0, so a handle carrying generation 0 for that slot must be rejected
+    // rather than matching it and giving the free slot a live-looking generation
+    BlockTableHandle zero_generation = released;
+    zero_generation.m_Generation = 0;
+    EXPECT_FALSE(table.UniquifyHandle(zero_generation));
+    EXPECT_FALSE(table.ResolveHandle(zero_generation));
+
+    BlockTableHandle out_of_range = live;
+    out_of_range.m_BlockIndex = BlockCount;
+    EXPECT_FALSE(table.UniquifyHandle(out_of_range));
+
+    // None of that may disturb the live handle
+    ASSERT_TRUE(table.ResolveHandle(live));
+    EXPECT_EQ(*table.ResolveHandle(live), 1);
+}
+
+// The generation shares one atomic word with the reference count. Reference-count changes on other
+// threads must not make UniquifyHandle fail (a single compare-exchange would, when the count changes
+// between its load and the exchange).
+TEST_F(BlockTableTest, UniquifySucceedsDuringConcurrentRefCountChanges)
+{
+    BlockTable<int, 64, 4> table;
+    BlockTableHandle handle = table.AllocateHandle(5);
+
+    BlockTableGenerationRefCount * ref = table.GetGenerationPointer(handle);
+    ASSERT_TRUE(ref);
+    ref->IncRefNoValidation();                      // one reference held for the whole test
+
+    std::atomic<bool> running = true;
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 2; ++t)
+    {
+        threads.emplace_back([&]
+        {
+            while (running.load(std::memory_order_relaxed))
+            {
+                ref->IncRefNoValidation();          // changes only the reference-count half of the word
+                ref->DecRefNoValidation();
+            }
+        });
+    }
+
+    constexpr int Uniquifies = 20000;
+    int failures = 0;
+    for (int i = 0; i < Uniquifies; ++i)
+    {
+        if (!table.UniquifyHandle(handle))
+        {
+            ++failures;
+        }
+    }
+
+    running = false;
+    for (std::thread & t : threads) { t.join(); }
+
+    EXPECT_EQ(failures, 0) << "UniquifyHandle failed while only the reference count was changing";
+    ASSERT_TRUE(table.ResolveHandle(handle));
+    EXPECT_EQ(*table.ResolveHandle(handle), 5);
+
+    std::uint32_t count = 99;
+    BlockTableGenerationRefCount * after = table.GetGenerationPointer(handle);
+    ASSERT_TRUE(after);
+    EXPECT_TRUE(after->DecRef(handle.m_Generation, count)) << "the held reference must survive uniquifying";
+    EXPECT_EQ(count, 0u);
+}

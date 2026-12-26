@@ -1,17 +1,19 @@
-export module YT:OpaqueBuffer;
+module YT:OpaqueBuffer;
 
 import std;
 
+import :Types;
+
 namespace YT
 {
-    export class OpaqueBuffer
+    class OpaqueBuffer
     {
     public:
-        using DeleterType = void (*)(const void *);
+        using DeleterType = void (*)(void *);
 
         OpaqueBuffer() = default;
-        OpaqueBuffer(const void * obj_ptr, const void * data_ptr, std::size_t size, DeleterType deleter) noexcept
-            : m_ObjPtr(obj_ptr), m_DataPtr(data_ptr), m_Size(size), m_Deleter(deleter)
+        OpaqueBuffer(void * obj_ptr, Span<const std::byte> data_span, DeleterType deleter) noexcept
+            : m_ObjPtr(obj_ptr), m_DataSpan(data_span), m_Deleter(deleter)
         {
 
         }
@@ -20,33 +22,30 @@ namespace YT
 
         OpaqueBuffer(OpaqueBuffer && rhs) noexcept
         {
-            m_ObjPtr = rhs.m_ObjPtr;
-            m_DataPtr = rhs.m_DataPtr;
-            m_Size = rhs.m_Size;
-            m_Deleter = rhs.m_Deleter;
-
-            rhs.m_ObjPtr = nullptr;
-            rhs.m_DataPtr = nullptr;
-            rhs.m_Size = 0;
-            rhs.m_Deleter = nullptr;
+            std::swap(m_ObjPtr, rhs.m_ObjPtr);
+            std::swap(m_DataSpan, rhs.m_DataSpan);
+            std::swap(m_Deleter, rhs.m_Deleter);
         }
 
         OpaqueBuffer & operator = (const OpaqueBuffer & rhs) = delete;
         OpaqueBuffer & operator = (OpaqueBuffer && rhs) noexcept
         {
+            if (this == &rhs)
+            {
+                return *this;
+            }
+
             if (m_ObjPtr)
             {
                 m_Deleter(m_ObjPtr);
             }
 
             m_ObjPtr = rhs.m_ObjPtr;
-            m_DataPtr = rhs.m_DataPtr;
-            m_Size = rhs.m_Size;
+            m_DataSpan = rhs.m_DataSpan;
             m_Deleter = rhs.m_Deleter;
 
             rhs.m_ObjPtr = nullptr;
-            rhs.m_DataPtr = nullptr;
-            rhs.m_Size = 0;
+            rhs.m_DataSpan = {};
             rhs.m_Deleter = nullptr;
 
             return *this;
@@ -60,13 +59,30 @@ namespace YT
             }
         }
 
-        [[nodiscard]] const void * GetData() const noexcept { return m_DataPtr; }
-        [[nodiscard]] std::size_t GetSize() const noexcept { return m_Size; }
+        [[nodiscard]] Span<const std::byte> GetData() const noexcept
+        {
+            return m_DataSpan;
+        }
+
+        [[nodiscard]] bool IsValid() const noexcept
+        {
+            return m_ObjPtr != nullptr;
+        }
+
+        [[nodiscard]] operator bool() const noexcept
+        {
+            return IsValid();
+        }
+
+        [[nodiscard]] static OpaqueBuffer CreateFromStaticData(Span<const std::byte> data_span) noexcept
+        {
+            auto NullDeleter = [](void *) { };
+            return OpaqueBuffer(reinterpret_cast<void *>(1ULL), data_span, NullDeleter);
+        }
 
     private:
-        const void * m_ObjPtr = nullptr;
-        const void * m_DataPtr = nullptr;
-        std::size_t m_Size = 0;
+        void * m_ObjPtr = nullptr;
+        Span<const std::byte> m_DataSpan;
         DeleterType m_Deleter = nullptr;
     };
 

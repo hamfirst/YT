@@ -121,17 +121,19 @@ namespace YT
     }
 
     export template <typename... Args>
-    void FatalPrint(std::format_string<Args...> format, Args&&... args)
+    [[noreturn]] void FatalPrint(std::format_string<Args...> format, Args&&... args)
     {
         std::println(format, std::forward<Args>(args)...);
-        //__builtin_debugtrap();
+        std::breakpoint_if_debugging();
+
+        std::abort();
     }
 
     export bool WarnCheck(bool condition) noexcept
     {
         if(!condition)
         {
-            //__builtin_debugtrap();
+            std::breakpoint_if_debugging();
         }
 
         return condition;

@@ -26,6 +26,8 @@ import :FileMapper;
 import :OwnedBuffer;
 import :RenderTypes;
 import :ImageLoad;
+import :ImageDecode;
+import :OpaqueBuffer;
 import :ImageReference;
 import :DeferredImageLoad;
 import :DeferredImageLoadInternal;
@@ -267,7 +269,7 @@ namespace YT
         ImageLoadInfo info;
         EXPECT_FALSE(info);
         EXPECT_EQ(info.GetTexWidth(), 0u);
-        EXPECT_TRUE(info.GetTexData().empty());
+        EXPECT_TRUE(info.StealData().GetData().empty());
     }
 
     TEST(ImageLoadInfoTest, DestructorFreesPixelsOnce)
@@ -291,7 +293,7 @@ namespace YT
             ImageLoadInfo a = MakeInfo(&pixel, 1, 1);
             ImageLoadInfo b(std::move(a));
             EXPECT_FALSE(a);
-            EXPECT_TRUE(a.GetTexData().empty());
+            EXPECT_TRUE(a.StealData().GetData().empty());
             EXPECT_TRUE(b);
             EXPECT_EQ(b.GetTexWidth(), 1u);
         }
@@ -309,11 +311,13 @@ namespace YT
             a = std::move(b);
             EXPECT_EQ(g_FreeCalls.load(), 1) << "a's original pixels should be freed on assignment";
             EXPECT_FALSE(b);
-            EXPECT_EQ(static_cast<const void *>(a.GetTexData().data()), static_cast<const void *>(&pixel_b));
 
             ImageLoadInfo & alias = a;
             a = std::move(alias);
             EXPECT_TRUE(a) << "self move-assignment dropped the pixels";
+
+            OpaqueBuffer pixels = a.StealData();
+            EXPECT_EQ(static_cast<const void *>(pixels.GetData().data()), static_cast<const void *>(&pixel_b));
         }
         EXPECT_EQ(g_FreeCalls.load(), 2);
     }
@@ -332,9 +336,11 @@ namespace YT
         EXPECT_EQ(info.GetTexHeight(), 1u);
         EXPECT_EQ(info.GetTexChannels(), 3u) << "channels reports the file's channel count";
         EXPECT_EQ(info.GetFormat(), ImageFormat::R8G8B8A8Unorm);
-        ASSERT_EQ(info.GetTexData().size(), 2u * 1u * 4u);
 
-        const auto * p = reinterpret_cast<const std::uint8_t *>(info.GetTexData().data());
+        OpaqueBuffer pixels = info.StealData();
+        ASSERT_EQ(pixels.GetData().size(), 2u * 1u * 4u);
+
+        const auto * p = reinterpret_cast<const std::uint8_t *>(pixels.GetData().data());
         EXPECT_EQ(p[0], 255); EXPECT_EQ(p[1], 0);   EXPECT_EQ(p[2], 0);   EXPECT_EQ(p[3], 255);
         EXPECT_EQ(p[4], 0);   EXPECT_EQ(p[5], 0);   EXPECT_EQ(p[6], 255); EXPECT_EQ(p[7], 255);
     }
@@ -349,7 +355,8 @@ namespace YT
         EXPECT_EQ(info.GetTexHeight(), 2u);
         EXPECT_EQ(info.GetTexChannels(), 4u);
 
-        const auto * p = reinterpret_cast<const std::uint8_t *>(info.GetTexData().data());
+        OpaqueBuffer pixels = info.StealData();
+        const auto * p = reinterpret_cast<const std::uint8_t *>(pixels.GetData().data());
         EXPECT_EQ(p[0], 30); EXPECT_EQ(p[1], 20); EXPECT_EQ(p[2], 10); EXPECT_EQ(p[3], 40);
         EXPECT_EQ(p[4], 70); EXPECT_EQ(p[5], 60); EXPECT_EQ(p[6], 50); EXPECT_EQ(p[7], 80);
     }
@@ -367,7 +374,7 @@ namespace YT
         ASSERT_TRUE(info);
         EXPECT_GT(info.GetTexWidth(), 0u);
         EXPECT_GT(info.GetTexHeight(), 0u);
-        EXPECT_EQ(info.GetTexData().size(), std::size_t{ info.GetTexWidth() } * info.GetTexHeight() * 4);
+        EXPECT_EQ(info.StealData().GetData().size(), std::size_t{ info.GetTexWidth() } * info.GetTexHeight() * 4);
     }
 
     TEST(DecodeImageTest, GarbageGivesEmpty)
@@ -389,7 +396,7 @@ namespace YT
         // stb may either reject the file or zero-fill; it must not read out of bounds (ASan checks that).
         if (info)
         {
-            EXPECT_EQ(info.GetTexData().size(), 4u * 4u * 4u);
+            EXPECT_EQ(info.StealData().GetData().size(), 4u * 4u * 4u);
         }
     }
 

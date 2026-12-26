@@ -9,6 +9,7 @@ import vulkan;
 
 import :Types;
 import :RenderTypes;
+import :GPUTimeline;
 
 namespace YT
 {
@@ -31,10 +32,22 @@ namespace YT
             std::uint64_t buffer_size, StaticBufferType buffer_type) :
             m_Device(device), m_Allocator(allocator), m_BufferType(buffer_type), m_BufferSize(buffer_size)
         {
+            std::array queue_families = { GGraphicsQueueIndex, GTransferQueueIndex };
+
             vk::BufferCreateInfo buffer_create_info;
             buffer_create_info.flags = {};
             buffer_create_info.size = m_BufferSize;
-            buffer_create_info.usage = GetVkUsageFlags(buffer_type);
+            buffer_create_info.usage = GetVkUsageFlags(buffer_type) | vk::BufferUsageFlagBits::eTransferDst;
+
+            if (GGraphicsQueueIndex != GTransferQueueIndex)
+            {
+                buffer_create_info.sharingMode = vk::SharingMode::eConcurrent;
+                buffer_create_info.setQueueFamilyIndices(queue_families);
+            }
+            else
+            {
+                buffer_create_info.sharingMode = vk::SharingMode::eExclusive;
+            }
 
             vma::AllocationCreateInfo allocation_create_info;
             allocation_create_info.usage = vma::MemoryUsage::eGpuOnly;
@@ -49,6 +62,18 @@ namespace YT
 
             m_Buffer = std::move(buffer);
             m_Allocation = std::move(allocation);
+        }
+
+        static vk::MemoryBarrier2 GetSingleQueueMemoryBarrier() noexcept
+        {
+            vk::MemoryBarrier2 barrier;
+            barrier.srcStageMask  = vk::PipelineStageFlagBits2::eCopy;
+            barrier.srcAccessMask = vk::AccessFlagBits2::eTransferWrite;
+            barrier.dstStageMask  = vk::PipelineStageFlagBits2::eVertexAttributeInput | vk::PipelineStageFlagBits2::eIndexInput
+                                  | vk::PipelineStageFlagBits2::eVertexShader | vk::PipelineStageFlagBits2::eFragmentShader;
+            barrier.dstAccessMask = vk::AccessFlagBits2::eVertexAttributeRead | vk::AccessFlagBits2::eIndexRead
+                                  | vk::AccessFlagBits2::eShaderStorageRead | vk::AccessFlagBits2::eUniformRead;
+            return barrier;
         }
 
         [[nodiscard]] vk::Buffer GetBuffer() const noexcept
@@ -66,6 +91,16 @@ namespace YT
             return m_BufferSize;
         }
 
+        [[nodiscard]] GPUUsageRecord & GetUsageRecord() noexcept
+        {
+            return m_UsageRecord;
+        }
+
+        [[nodiscard]] const GPUUsageRecord & GetUsageRecord() const noexcept
+        {
+            return m_UsageRecord;
+        }
+
     private:
 
         vk::UniqueDevice & m_Device;
@@ -76,6 +111,8 @@ namespace YT
 
         StaticBufferType m_BufferType = StaticBufferType::Vertex;
         std::uint64_t m_BufferSize = 0;
+
+        GPUUsageRecord m_UsageRecord;
     };
 }
 

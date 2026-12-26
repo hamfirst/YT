@@ -14,39 +14,36 @@ import :ImageReference;
 
 namespace YT
 {
-    ImageReference::ImageReference(ImageHandle handle, std::uint32_t width, std::uint32_t height, std::uint32_t image_index) noexcept
+    ImageReference::ImageReference(ImageHandle handle, std::uint32_t image_index) noexcept
         : m_Handle(handle)
-        , m_Width(width)
-        , m_Height(height)
         , m_ImageIndex(image_index)
     {
     }
 
     ImageReference::ImageReference(ImageReference && rhs) noexcept
     {
-
         m_Handle = rhs.m_Handle;
-        m_Width = rhs.m_Width;
-        m_Height = rhs.m_Height;
+        m_CachedSize = rhs.m_CachedSize;
         m_ImageIndex = rhs.m_ImageIndex;
+        m_CachedIsLoaded = rhs.m_CachedIsLoaded;
 
         rhs.m_Handle = {};
-        rhs.m_Width = 0;
-        rhs.m_Height = 0;
+        rhs.m_CachedSize = {};
         rhs.m_ImageIndex = std::numeric_limits<std::uint32_t>::max();
+        rhs.m_CachedIsLoaded = false;
     }
 
     ImageReference & ImageReference::operator=(ImageReference && rhs) noexcept
     {
         m_Handle = rhs.m_Handle;
-        m_Width = rhs.m_Width;
-        m_Height = rhs.m_Height;
+        m_CachedSize = rhs.m_CachedSize;
         m_ImageIndex = rhs.m_ImageIndex;
+        m_CachedIsLoaded = rhs.m_CachedIsLoaded;
 
         rhs.m_Handle = {};
-        rhs.m_Width = 0;
-        rhs.m_Height = 0;
+        rhs.m_CachedSize = {};
         rhs.m_ImageIndex = std::numeric_limits<std::uint32_t>::max();
+        rhs.m_CachedIsLoaded = false;
         return *this;
     }
 
@@ -54,28 +51,45 @@ namespace YT
     {
         if (g_RenderManager && m_ImageIndex != std::numeric_limits<std::uint32_t>::max())
         {
-            g_RenderManager->DestroyImage(m_Handle);
+            g_RenderManager->RetireImage(m_Handle);
         }
     }
 
-    ImageHandle ImageReference::GetHandle() const noexcept
+    MaybeInvalid<ImageHandle> ImageReference::GetHandle() const noexcept
     {
         return m_Handle;
     }
 
-    std::uint32_t ImageReference::GetWidth() const noexcept
+    Optional<ImageSize> ImageReference::GetSize() const noexcept
     {
-        return m_Width;
+        if (m_CachedSize)
+        {
+            return m_CachedSize;
+        }
+
+        m_CachedSize = g_RenderManager->GetImageSize(m_Handle);
+        return m_CachedSize;
     }
 
-    std::uint32_t ImageReference::GetHeight() const noexcept
-    {
-        return m_Height;
-    }
-
-    std::uint32_t ImageReference::GetImageIndex() const noexcept
+    MaybeInvalid<std::uint32_t> ImageReference::GetImageIndex() const noexcept
     {
         return m_ImageIndex;
+    }
+
+    bool ImageReference::IsLoaded() const noexcept
+    {
+        if (m_CachedIsLoaded)
+        {
+            return true;
+        }
+
+        if (g_RenderManager->IsImageLoaded(m_Handle))
+        {
+            m_CachedIsLoaded = true;
+            return true;
+        }
+
+        return false;
     }
 
     ImageReference::operator bool() const noexcept
@@ -87,11 +101,11 @@ namespace YT
     {
         if (m_ImageIndex != std::numeric_limits<std::uint32_t>::max())
         {
-            g_RenderManager->DestroyImage(m_Handle);
+            g_RenderManager->RetireImage(m_Handle);
             m_Handle = {};
-            m_Width = 0;
-            m_Height = 0;
+            m_CachedSize = {};
             m_ImageIndex = std::numeric_limits<std::uint32_t>::max();
         }
     }
+
 }

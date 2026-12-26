@@ -35,31 +35,22 @@ namespace YT
 
     DeferredFontLoad::~DeferredFontLoad()
     {
-        DeferredFontLoad * ptr = g_DeferredFontLoadHead;
-        DeferredFontLoad ** prev = &g_DeferredFontLoadHead;
-        while (ptr != this && ptr)
-        {
-            prev = &ptr->m_Next;
-            ptr = ptr->m_Next;
-        }
-
-        if (ptr)
-        {
-            *prev = ptr->m_Next;
-        }
+        // A load is in at most one of these lists: pending before Start, teardown after it
+        UnlinkFrom(g_DeferredFontLoadHead);
+        UnlinkFrom(g_DeferredFontTeardownHead);
     }
 
-    DeferredFontLoad::operator const FontReference & () const noexcept
+    DeferredFontLoad::operator MaybeInvalid<const FontReference &> () const noexcept
     {
         return m_FontRef;
     }
 
-    const FontReference & DeferredFontLoad::operator -> () const noexcept
+    const FontReference * DeferredFontLoad::operator -> () const noexcept
     {
-        return m_FontRef;
+        return &m_FontRef;
     }
 
-    const FontReference & DeferredFontLoad::operator * () const noexcept
+    MaybeInvalid<const FontReference &> DeferredFontLoad::operator * () const noexcept
     {
         return m_FontRef;
     }
@@ -86,13 +77,14 @@ namespace YT
         UniquePtr<CoroBundle<void>> loads = MakeUnique<CoroBundle<void>>();
         loads->Reserve(deferred_fonts.size());
 
-        for (DeferredFontLoad * d : deferred_fonts)
+        for (DeferredFontLoad * deferred_font : deferred_fonts)
         {
-            loads->PushJob(d->AsyncLoad());
+            loads->PushJob(deferred_font->AsyncLoad());
         }
 
         g_DeferredFontLoadBundles.emplace_back(std::move(loads));
 
+        g_DeferredFontTeardownHead = g_DeferredFontLoadHead;
         g_DeferredFontLoadHead = nullptr;
     }
 
@@ -109,7 +101,23 @@ namespace YT
         g_DeferredFontLoadBundles.clear();
     }
 
-    Coro<void, ThreadContextType::AnyThread> DeferredFontLoad::AsyncLoad()
+    void DeferredFontLoad::ReleaseAll(FontManager * font_manager) noexcept
+    {
+        Vector<DeferredFontLoad *> deferred_fonts;
+        DeferredFontLoad * ptr = g_DeferredFontTeardownHead;
+        while (ptr != nullptr)
+        {
+            deferred_fonts.emplace_back(ptr);
+            ptr = ptr->m_Next;
+        }
+
+        for (DeferredFontLoad * deferred_font : deferred_fonts)
+        {
+            deferred_font->m_FontRef.Release(font_manager);
+        }
+    }
+
+    InlineTask<> DeferredFontLoad::AsyncLoad()
     {
         if (m_FontData.data())
         {
@@ -124,4 +132,18 @@ namespace YT
 
         co_return;
     }
+
+    void DeferredFontLoad::UnlinkFrom(DeferredFontLoad *& head) noexcept
+    {
+        for (DeferredFontLoad ** link = &head; *link != nullptr; link = &(*link)->m_Next)
+        {
+            if (*link == this)
+            {
+                *link = m_Next;
+                m_Next = nullptr;
+                return;
+            }
+        }
+    }
+
 }

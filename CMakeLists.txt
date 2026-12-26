@@ -113,7 +113,8 @@ set(YT_MODULE_SOURCES
         src/Job/BackgroundThreadQueueImpl.cpp
         src/Job/Coroutine.ixx
         src/Job/CoroutineImpl.cpp
-        src/Job/CoroEvent.ixx
+        src/Job/CoroGate.ixx
+        src/Job/CoroGateImpl.cpp
         src/Job/FileMapper.ixx
         src/Job/FileMapperImpl.cpp
         src/Job/JobManager.ixx
@@ -126,15 +127,21 @@ set(YT_MODULE_SOURCES
         src/Job/Wait.ixx
         src/Job/WorkerThread.ixx
 
+        src/Queues/LockingQueue.ixx
+        src/Queues/LockingVector.ixx
         src/Queues/MultiProducerMultiConsumer.ixx
         src/Queues/MultiProducerSingleConsumer.ixx
         src/Queues/SingleProducerMultiConsumer.ixx
         src/Queues/SingleProducerSingleConsumer.ixx
+        src/Queues/WaitableQueue.ixx
+        src/Queues/WakeSignal.ixx
 
+        src/Render/CommandBufferRing.ixx
         src/Render/DeferredDelete.ixx
         src/Render/DeferredImageLoad.ixx
         src/Render/DeferredImageLoadImpl.cpp
         src/Render/DeferredImageLoadInternal.ixx
+        src/Render/ImageDecode.ixx
         src/Render/ImageLoad.ixx
         src/Render/ImageLoad.cpp
         src/Render/Drawer.ixx
@@ -150,9 +157,13 @@ set(YT_MODULE_SOURCES
         src/Render/RenderReflect.ixx
         src/Render/RenderReflectImpl.cpp
         src/Render/RenderTypes.ixx
+        src/Render/GPUTimeline.ixx
+        src/Render/GPUTimelineImpl.cpp
         src/Render/PresentTracker.ixx
         src/Render/ShaderBuilder.ixx
         src/Render/StagingBuffer.ixx
+        src/Render/StagingBufferAllocation.ixx
+        src/Render/StagingBufferAllocationImpl.cpp
         src/Render/StagingBufferPool.ixx
         src/Render/StaticBuffer.ixx
         src/Render/TransientBuffer.ixx

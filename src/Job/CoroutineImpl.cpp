@@ -37,8 +37,17 @@ namespace YT
         g_CoroAllocator.MakeLocalAllocator();
     }
 
-    void * AllocateCoroutine(std::size_t size, [[maybe_unused]] std::align_val_t alignment) noexcept
+    OptionalPtr<void> AllocateCoroutine(std::size_t size, [[maybe_unused]] std::align_val_t alignment) noexcept
     {
+#if defined(__SANITIZE_ADDRESS__)
+        // Under ASan, every frame comes straight from the system allocator instead of the pool, so
+        // ASan sees each one: use-after-free (with its quarantine), overflows (redzones) and leaked
+        // frames are all reported. The pool hands out blocks ASan can't track individually.
+        const std::size_t align = std::max(static_cast<std::size_t>(alignment), alignof(std::max_align_t));
+        const std::size_t rounded_size = (size + align - 1) & ~(align - 1);   // aligned_alloc needs a multiple
+        return std::aligned_alloc(align, rounded_size);
+#endif
+
         void * p;
         if (size <= MaxCoroAllocSize)
         {
@@ -53,6 +62,12 @@ namespace YT
 
     void FreeCoroutine(void * ptr, std::size_t size) noexcept
     {
+#if defined(__SANITIZE_ADDRESS__)
+        (void)size;
+        std::free(ptr);
+        return;
+#endif
+
         if (size <= MaxCoroAllocSize)
         {
             g_CoroAllocator.Free(ptr);

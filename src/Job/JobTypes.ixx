@@ -31,8 +31,6 @@ namespace YT
     export class CoroCompletionTracker;
     export class CoroCompletionAwaiter;
 
-    export class CoroCounter;
-
     export struct alignas(CacheLineSize) JobCompletionTrackingInfo
     {
         static constexpr std::uint32_t WakeMainThreadBit = 0x80000000UL;

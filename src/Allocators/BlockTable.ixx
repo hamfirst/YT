@@ -61,6 +61,21 @@ namespace YT
             return m_Data.load(std::memory_order_acquire) & Uint32_Max;
         }
 
+        [[nodiscard]] bool AdjustGeneration(std::uint32_t current, std::uint32_t new_value) noexcept
+        {
+            std::uint64_t data = m_Data.load(std::memory_order_acquire);
+            while ((data & Uint32_Max) == current)
+            {
+                std::uint64_t new_data = (data & (static_cast<std::uint64_t>(Uint32_Max) << 32)) | new_value;
+                if (m_Data.compare_exchange_weak(data, new_data, std::memory_order_acq_rel))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
         bool IncRef(std::uint32_t generation) noexcept
         {
             while (true)
@@ -315,7 +330,14 @@ namespace YT
          * @return A handle to the new element, or InvalidBlockTableHandle if allocation failed
          */
         template <typename... Args>
-        [[nodiscard]] BlockTableHandle AllocateHandle(Args &&... args) noexcept
+        [[nodiscard]] MaybeInvalid<BlockTableHandle> AllocateHandle(Args &&... args) noexcept
+        {
+            T* t_ptr = nullptr;
+            return AllocateHandleAndGetPointer(&t_ptr, std::forward<Args>(args)...);
+        }
+
+        template <typename... Args>
+        [[nodiscard]] MaybeInvalid<BlockTableHandle> AllocateHandleAndGetPointer(T ** t_ptr, Args &&... args) noexcept
         {
             // Try to find a block with free space
             for (int block_index = 0; block_index < BlockCount; ++block_index)
@@ -339,7 +361,7 @@ namespace YT
 
                 if (Optional<int> slot_index = ReserveSlotInBlock(block))
                 {
-                    return AssignSlot(block, block_index, slot_index.value(), std::forward<Args>(args)...);
+                    return AssignSlot(block, block_index, slot_index.value(), t_ptr, std::forward<Args>(args)...);
                 }
             }
 
@@ -407,7 +429,7 @@ namespace YT
          * @param handle The handle to resolve
          * @return A pointer to the element, or nullptr if the handle is invalid
          */
-        OptionalPtr<T> ResolveHandle(BlockTableHandle handle) noexcept
+        OptionalPtr<const T> ResolveHandle(BlockTableHandle handle) const noexcept
         {
             if (handle.m_Generation == 0)
             {
@@ -434,6 +456,10 @@ namespace YT
             return nullptr;
         }
 
+        OptionalPtr<T> ResolveHandle(BlockTableHandle handle) noexcept
+        {
+            return const_cast<T *>(std::as_const(*this).ResolveHandle(handle));
+        }
         /**
          * @brief Gets a pointer to the generation reference count for a handle.
          * 
@@ -514,6 +540,37 @@ namespace YT
             }
         }
 
+        [[nodiscard]] bool UniquifyHandle(BlockTableHandle & handle) noexcept
+        {
+            if (handle.m_Generation == 0)
+            {
+                return false;
+            }
+
+            if (handle.m_BlockIndex >= BlockCount)
+            {
+                return false;
+            }
+
+            Block* block = m_Blocks[handle.m_BlockIndex].load(std::memory_order_acquire);
+            if (!block)
+            {
+                return false;
+            }
+
+            const std::uint32_t new_generation = NextGeneration();
+
+            ElementStorage & element = block->m_BlockData[handle.m_ElemIndex];
+            if (element.m_GenerationRefCount.AdjustGeneration(handle.m_Generation, new_generation))
+            {
+                handle.m_Generation = new_generation;
+                return true;
+            }
+
+            // If it didn't work, don't do anything since the handle won't resolve anyway
+            return false;
+        }
+
         /**
          * @brief Converts a handle's block/element coordinates into a linear index.
          *
@@ -530,6 +587,18 @@ namespace YT
             return (handle.m_BlockIndex * BlockSize) + handle.m_ElemIndex;
         }
     private:
+
+        /// Generations come from one table-wide counter so they never repeat for a slot.
+        /// 0 means "free slot", so it is skipped when the counter wraps.
+        [[nodiscard]] std::uint32_t NextGeneration() noexcept
+        {
+            std::uint32_t generation = m_NextGeneration.fetch_add(1, std::memory_order_relaxed);
+            if (generation == 0)
+            {
+                generation = m_NextGeneration.fetch_add(1, std::memory_order_relaxed);
+            }
+            return generation;
+        }
 
         bool AllocateSlot(Block * block, int element_index) noexcept
         {
@@ -571,16 +640,16 @@ namespace YT
         }
 
         template <typename... Args>
-        BlockTableHandle AssignSlot(Block * block, int block_index, int element_index, Args &&... args) noexcept
+        BlockTableHandle AssignSlot(Block * block, int block_index, int element_index, T ** t_ptr, Args &&... args) noexcept
         {
-            std::uint32_t generation = m_NextGeneration.fetch_add(1, std::memory_order_relaxed);
+            const std::uint32_t generation = NextGeneration();
 
             ElementStorage & storage = block->m_BlockData[element_index];
 
             storage.m_GenerationRefCount.SetGenerationAndRefCount(generation, 0);
 
             void * storage_address = &storage.m_Buffer;
-            new (storage_address) T(std::forward<Args>(args)...);
+            *t_ptr = new (storage_address) T(std::forward<Args>(args)...);
 
             return BlockTableHandle
             {

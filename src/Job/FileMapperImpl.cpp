@@ -100,12 +100,12 @@ namespace YT
         }
     }
 
-    [[nodiscard]] Span<const std::byte> MappedFile::GetData() const noexcept
+    [[nodiscard]] MaybeInvalid<Span<const std::byte>> MappedFile::GetData() const noexcept
     {
         return { static_cast<const std::byte *>(m_Data), m_Size };
     }
 
-    StringView MappedFile::AsStringView() const noexcept
+    MaybeInvalid<StringView> MappedFile::AsStringView() const noexcept
     {
         return { static_cast<char *>(m_Data), m_Size };
     }

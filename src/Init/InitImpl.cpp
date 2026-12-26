@@ -47,6 +47,7 @@ namespace YT
             return false;
         }
 
+        RenderManager::InitImageGenerationReadyGate();
         DeferredImageLoadInternal::Start();
 
         if (!FontManager::CreateFontManager())
@@ -103,6 +104,8 @@ namespace YT
         {
             g_RenderManager->CleanupImmediately();
         }
+
+        RenderManager::CleanupImageGenerationReadyGate();
 
         // Reverse of the creation order in Init
         g_QuadRender.reset();

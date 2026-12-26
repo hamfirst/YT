@@ -12,4 +12,8 @@ namespace YT
     };
 
     export constexpr FontHandle InvalidFontHandle = MakeCustomBlockTableHandle<FontHandle>(InvalidBlockTableHandle);
+
+    export class FontManager;
+
+    export class DeferredFontLoad;
 }

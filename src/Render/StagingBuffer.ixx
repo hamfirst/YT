@@ -9,6 +9,7 @@ import vulkan;
 
 import :Types;
 import :RenderTypes;
+import :StagingBufferAllocation;
 
 namespace YT
 {
@@ -58,9 +59,9 @@ namespace YT
         }
 
         StagingBuffer(const StagingBuffer&) = delete;
-        StagingBuffer(StagingBuffer&&) noexcept = default;
+        StagingBuffer(StagingBuffer&&) noexcept = delete;
         StagingBuffer& operator=(const StagingBuffer&) = delete;
-        StagingBuffer& operator=(StagingBuffer&&) noexcept = default;
+        StagingBuffer& operator=(StagingBuffer&&) noexcept = delete;
 
         ~StagingBuffer() noexcept
         {
@@ -206,11 +207,7 @@ namespace YT
 
             Span data { m_LockedPtr + offset, size };
             m_Size = offset + size;
-            return StagingBufferAllocation{
-                .m_Buffer = m_Buffer.get(),
-                .m_Offset = offset,
-                .m_Data = data
-                };
+            return StagingBufferAllocation(this, offset, data);
         }
 
         void Reset() noexcept
@@ -249,6 +246,21 @@ namespace YT
             m_LockedPtr = nullptr;
         }
 
+        void IncUsers() noexcept
+        {
+            m_OutstandingUsers.fetch_add(1, std::memory_order_relaxed);
+        }
+
+        void DecUsers() noexcept
+        {
+            m_OutstandingUsers.fetch_sub(1, std::memory_order_relaxed);
+        }
+
+        [[nodiscard]] bool HasUsers() const noexcept
+        {
+            return m_OutstandingUsers.load(std::memory_order_relaxed) > 0;
+        }
+
     private:
 
         vk::Device m_Device;
@@ -259,5 +271,6 @@ namespace YT
         std::size_t m_Size = 0;
         bool m_IsLocked = false;
         std::byte * m_LockedPtr = nullptr;
+        std::atomic_uint32_t m_OutstandingUsers = 0;
     };
 }

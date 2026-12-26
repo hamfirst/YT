@@ -7,6 +7,7 @@ module YT:ImageLoadImpl;
 import std;
 
 import :ImageLoad;
+import :ImageDecode;
 import :Types;
 import :Coroutine;
 import :FileMapper;
@@ -19,7 +20,7 @@ namespace YT
         stbi_image_free(pixels);
     }
 
-    ImageLoadInfo DecodeImage(Span<const std::byte> image_file_data) noexcept
+    MaybeInvalid<ImageLoadInfo> DecodeImage(Span<const std::byte> image_file_data) noexcept
     {
         int tex_width = 0;
         int tex_height = 0;
@@ -50,22 +51,22 @@ namespace YT
         };
     }
 
-    BackgroundTask<ImageLoadInfo> DecodeImageAsync(Span<const std::byte> image_file_data) noexcept
+    BackgroundTask<MaybeInvalid<ImageLoadInfo>> DecodeImageAsync(Span<const std::byte> image_file_data) noexcept
     {
         co_return DecodeImage(image_file_data);
     }
 
-    BackgroundTask<ImageLoadInfo> DecodeImageFileAsync(StringView file_name) noexcept
+    BackgroundTask<MaybeInvalid<ImageLoadInfo>> DecodeImageFileAsync(StringView file_name) noexcept
     {
         MappedFile file = co_await MapFileAsync(file_name);
         co_return DecodeImage(file.GetData());
     }
 
-    ImageReference CreateImage(const ImageLoadInfo & load_info) noexcept
+    MaybeInvalid<ImageReference> CreateImage(ImageLoadInfo & load_info) noexcept
     {
         if (load_info)
         {
-            ImageReference image_reference = g_RenderManager->CreateImageFromPixels(load_info.GetTexData(),
+            ImageReference image_reference = g_RenderManager->CreateImageFromPixels(load_info.StealData(),
                 load_info.GetTexWidth(), load_info.GetTexHeight(), load_info.GetFormat());
 
             return image_reference;
@@ -74,17 +75,17 @@ namespace YT
         return {};
     }
 
-    MainThreadTask<ImageReference> LoadImageFromMemory(Span<const std::byte> image_data) noexcept
+    BackgroundTask<MaybeInvalid<ImageReference>> LoadImageFromMemory(Span<const std::byte> image_data) noexcept
     {
         ImageLoadInfo load_info = co_await DecodeImageAsync(image_data);
-        co_await CoroEventWait(g_RenderManager->GetImageGenerationReadyEvent());
+        co_await CoroGateWait(RenderManager::GetImageGenerationReadyGate());
         co_return CreateImage(load_info);
     }
 
-    MainThreadTask<ImageReference> LoadImageFromFile(StringView file_name) noexcept
+    BackgroundTask<MaybeInvalid<ImageReference>> LoadImageFromFile(StringView file_name) noexcept
     {
         ImageLoadInfo load_info = co_await DecodeImageFileAsync(file_name);
-        co_await CoroEventWait(g_RenderManager->GetImageGenerationReadyEvent());
+        co_await CoroGateWait(RenderManager::GetImageGenerationReadyGate());
         co_return CreateImage(load_info);
     }
 }

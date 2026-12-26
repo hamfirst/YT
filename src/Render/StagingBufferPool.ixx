@@ -10,6 +10,7 @@ import vulkan;
 import :Types;
 import :RenderTypes;
 import :StagingBuffer;
+import :StagingBufferAllocation;
 
 namespace YT
 {
@@ -19,15 +20,9 @@ namespace YT
 
     static constexpr std::chrono::seconds OverflowStagingBufferTimeToLive = std::chrono::seconds(5);
 
-    enum class StagingBufferTimeline
-    {
-        Graphics,
-        Transfer,
-    };
-
     struct PooledStagingBuffer
     {
-        StagingBuffer m_StagingBuffer;
+        UniquePtr<StagingBuffer> m_StagingBuffer;
         bool m_Permanent = false;
 
         std::uint64_t m_TimelineValue = 0;
@@ -37,16 +32,19 @@ namespace YT
     class StagingBufferPool
     {
     public:
-        StagingBufferPool(vk::Device device, vma::Allocator allocator)
+        StagingBufferPool(vk::Device device, vma::Allocator allocator, bool create_permanent_buffers)
             : m_Device(device), m_Allocator(allocator)
         {
-            for (std::size_t index = 0; index < NumPermanentBuffers; ++index)
+            if (create_permanent_buffers)
             {
-                m_PooledStagingBuffers[static_cast<std::size_t>(StagingBufferTimeline::Graphics)].emplace_back(
-                    PooledStagingBuffer{
-                        .m_StagingBuffer = StagingBuffer(m_Device, m_Allocator, DefaultStagingBufferSize),
-                        .m_Permanent = true,
-                        });
+                for (std::size_t index = 0; index < NumPermanentBuffers; ++index)
+                {
+                    m_PooledStagingBuffers.emplace_back(
+                        PooledStagingBuffer{
+                            .m_StagingBuffer = MakeUnique<StagingBuffer>(m_Device, m_Allocator, DefaultStagingBufferSize),
+                            .m_Permanent = true,
+                            });
+                }
             }
         }
 
@@ -58,20 +56,19 @@ namespace YT
         ~StagingBufferPool() = default;
 
         MaybeInvalid<StagingBufferAllocation> AllocateStagingMemory(std::size_t size,
-            StagingBufferTimeline type, std::uint64_t completed_timeline_value, std::size_t alignment = 4) noexcept
+            std::uint64_t completed_timeline_value, std::size_t alignment = 4) noexcept
         {
             std::lock_guard _(m_Mutex);
 
-            Vector<PooledStagingBuffer> & active_staging_buffers = GetActiveStagingBuffers(type);
             try
             {
                 bool has_active_permanent_buffer = false;
 
-                for (PooledStagingBuffer & buffer : active_staging_buffers)
+                for (PooledStagingBuffer & buffer : m_ActiveStagingBuffers)
                 {
-                    if (buffer.m_StagingBuffer.CanFitAllocation(size, alignment))
+                    if (buffer.m_StagingBuffer->CanFitAllocation(size, alignment))
                     {
-                        return buffer.m_StagingBuffer.Reserve(size, alignment);
+                        return buffer.m_StagingBuffer->Reserve(size, alignment);
                     }
 
                     if (buffer.m_Permanent)
@@ -83,24 +80,24 @@ namespace YT
                 StagingBufferAllocation pooled_allocation;
                 if (!has_active_permanent_buffer)
                 {
-                    if (GetPooledAllocation(size, alignment, type, completed_timeline_value, true, false, pooled_allocation))
+                    if (GetPooledAllocation(size, alignment, completed_timeline_value, true, false, pooled_allocation))
                     {
                         return pooled_allocation;
                     }
                 }
 
-                if (GetPooledAllocation(size, alignment, type, completed_timeline_value, false, has_active_permanent_buffer, pooled_allocation))
+                if (GetPooledAllocation(size, alignment, completed_timeline_value, false, has_active_permanent_buffer, pooled_allocation))
                 {
                     return pooled_allocation;
                 }
 
                 std::uint64_t buffer_size = std::max(StagingBuffer::GetAlignedSize(0, size, alignment), OverflowStagingBufferSize);
-                active_staging_buffers.emplace_back(
+                m_ActiveStagingBuffers.emplace_back(
                     PooledStagingBuffer{
-                        .m_StagingBuffer = StagingBuffer(m_Device, m_Allocator, buffer_size),
+                        .m_StagingBuffer = MakeUnique<StagingBuffer>(m_Device, m_Allocator, buffer_size),
                         });
 
-                return active_staging_buffers.back().m_StagingBuffer.Reserve(size, alignment);
+                return m_ActiveStagingBuffers.back().m_StagingBuffer->Reserve(size, alignment);
             }
             catch (const vk::SystemError & e)
             {
@@ -114,36 +111,35 @@ namespace YT
             return {};
         }
 
-        void Retire(StagingBufferTimeline type, std::uint64_t timeline_value) noexcept
+        void Retire(std::uint64_t timeline_value) noexcept
         {
             std::lock_guard _(m_Mutex);
 
-            Vector<PooledStagingBuffer> & active_staging_buffers = GetActiveStagingBuffers(type);
-            Vector<PooledStagingBuffer> & pooled_staging_buffers = GetPooledStagingBuffers(type);
-
             std::chrono::time_point<std::chrono::steady_clock> now = std::chrono::steady_clock::now();
 
-            for (PooledStagingBuffer & buffer : active_staging_buffers)
+            std::erase_if(m_ActiveStagingBuffers, [&](PooledStagingBuffer & buffer)
             {
-                buffer.m_StagingBuffer.Reset();
+                if (buffer.m_StagingBuffer->HasUsers())
+                {
+                    return false;
+                }
+
+                buffer.m_StagingBuffer->Reset();
                 buffer.m_TimelineValue = timeline_value;
                 buffer.m_LastUsageTime = now;
 
-                pooled_staging_buffers.emplace_back(std::move(buffer));
-            }
-
-            active_staging_buffers.clear();
+                m_PooledStagingBuffers.emplace_back(std::move(buffer));
+                return true;
+            });
         }
 
-        void Trim(StagingBufferTimeline type, std::uint64_t completed_timeline_value) noexcept
+        void Trim(std::uint64_t completed_timeline_value) noexcept
         {
             std::lock_guard _(m_Mutex);
 
-            Vector<PooledStagingBuffer> & pooled_staging_buffers = GetPooledStagingBuffers(type);
-
             std::chrono::time_point<std::chrono::steady_clock> now = std::chrono::steady_clock::now();
 
-            auto removed = std::ranges::remove_if(pooled_staging_buffers,
+            std::erase_if(m_PooledStagingBuffers,
               [&](const PooledStagingBuffer & buffer)
               {
                   // Prevent massive hitches from releasing buffers that might be in use
@@ -152,53 +148,44 @@ namespace YT
                       return false;
                   }
 
+                  if (buffer.m_StagingBuffer->HasUsers())
+                  {
+                      return false;
+                  }
+
                   return !buffer.m_Permanent && now >= buffer.m_LastUsageTime + OverflowStagingBufferTimeToLive;
               });
-
-            pooled_staging_buffers.erase(removed.begin(), removed.end());
         }
 
     private:
 
-        bool GetPooledAllocation(std::size_t size, std::uint64_t alignment, StagingBufferTimeline type,
+        bool GetPooledAllocation(std::size_t size, std::uint64_t alignment,
             std::uint64_t completed_timeline_value, bool require_permanent, bool has_active_permanent_buffer,
             StagingBufferAllocation & out_allocation) noexcept
         {
-            Vector<PooledStagingBuffer> & active_staging_buffers = GetActiveStagingBuffers(type);
-            Vector<PooledStagingBuffer> & pooled_staging_buffers = GetPooledStagingBuffers(type);
-
-            for (auto itr = pooled_staging_buffers.begin(); itr != pooled_staging_buffers.end(); ++itr)
+            for (auto itr = m_PooledStagingBuffers.begin(); itr != m_PooledStagingBuffers.end(); ++itr)
             {
                 PooledStagingBuffer & buffer = *itr;
                 if (buffer.m_TimelineValue <= completed_timeline_value &&
-                    buffer.m_StagingBuffer.CanFitAllocation(size, alignment) &&
+                    buffer.m_StagingBuffer->CanFitAllocation(size, alignment) &&
                     (!has_active_permanent_buffer || !buffer.m_Permanent) &&
-                    (!require_permanent || buffer.m_Permanent))
+                    (!require_permanent || buffer.m_Permanent) &&
+                    !buffer.m_StagingBuffer->HasUsers())
                 {
-                    out_allocation = buffer.m_StagingBuffer.Reserve(size, alignment);
-                    active_staging_buffers.emplace_back(std::move(buffer));
+                    out_allocation = buffer.m_StagingBuffer->Reserve(size, alignment);
+                    m_ActiveStagingBuffers.emplace_back(std::move(buffer));
 
-                    if ((itr + 1) != pooled_staging_buffers.end())
+                    if ((itr + 1) != m_PooledStagingBuffers.end())
                     {
-                        buffer = std::move(pooled_staging_buffers.back());
+                        buffer = std::move(m_PooledStagingBuffers.back());
                     }
 
-                    pooled_staging_buffers.pop_back();
+                    m_PooledStagingBuffers.pop_back();
                     return true;
                 }
             }
 
             return false;
-        }
-
-        Vector<PooledStagingBuffer> & GetActiveStagingBuffers(StagingBufferTimeline type) noexcept
-        {
-            return m_ActiveStagingBuffers[static_cast<std::size_t>(type)];
-        }
-
-        Vector<PooledStagingBuffer> & GetPooledStagingBuffers(StagingBufferTimeline type) noexcept
-        {
-            return m_PooledStagingBuffers[static_cast<std::size_t>(type)];
         }
 
     private:
@@ -208,10 +195,8 @@ namespace YT
 
         Mutex m_Mutex;
 
-        static constexpr std::size_t NumTimelineTypes = std::meta::enumerators_of(^^StagingBufferTimeline).size();
-
-        std::array<Vector<PooledStagingBuffer>, NumTimelineTypes> m_ActiveStagingBuffers;
-        std::array<Vector<PooledStagingBuffer>, NumTimelineTypes> m_PooledStagingBuffers;
+        Vector<PooledStagingBuffer> m_ActiveStagingBuffers;
+        Vector<PooledStagingBuffer> m_PooledStagingBuffers;
     };
 
 }

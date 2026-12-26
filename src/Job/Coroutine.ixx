@@ -13,7 +13,7 @@ namespace YT
 
     export void MakeThreadLocalCoroutineAllocator() noexcept;
 
-    void * AllocateCoroutine(std::size_t size, std::align_val_t alignment) noexcept;
+    OptionalPtr<void> AllocateCoroutine(std::size_t size, std::align_val_t alignment) noexcept;
     void FreeCoroutine(void * ptr, std::size_t size) noexcept;
 
     bool RunMainThreadJobsIfNeeded() noexcept;
@@ -468,7 +468,7 @@ namespace YT
         std::thread::id m_OwnerThread;   // only touched by the owner, so it needs no synchronization
     };
 
-    class CoroCounter final : public CoroCompletionTracker
+    export class CoroCounter final : public CoroCompletionTracker
     {
     public:
 
@@ -520,6 +520,16 @@ namespace YT
 
     export template <typename ReturnType = void>
     using FreeTypeTask = Coro<ReturnType, ThreadContextType::FreeType>;
+
+    /**
+     * Runs inline on whichever thread starts or resumes it: it begins on the calling thread, and after
+     * each co_await continues on the thread that finished the awaited work. For short orchestration
+     * only: keep the code between co_awaits brief, don't assume which thread it is on (no main-thread-only
+     * calls, no thread_local state), and never block. Await a JobCoro / BackgroundTask for real work and
+     * a MainThreadTask for main-thread work.
+     */
+    export template <typename ReturnType = void>
+    using InlineTask = Coro<ReturnType, ThreadContextType::AnyThread>;
 
     export template <ThreadContextType Type>
     void RunCoro(Coro<void, Type> && coro)

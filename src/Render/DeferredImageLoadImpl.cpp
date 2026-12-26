@@ -55,17 +55,17 @@ namespace YT
         }
     }
 
-    DeferredImageLoad::operator const ImageReference & () const noexcept
+    DeferredImageLoad::operator MaybeInvalid<const ImageReference &> () const noexcept
     {
         return m_ImageRef;
     }
 
-    const ImageReference & DeferredImageLoad::operator -> () const noexcept
+    const ImageReference * DeferredImageLoad::operator -> () const noexcept
     {
-        return m_ImageRef;
+        return &m_ImageRef;
     }
 
-    const ImageReference & DeferredImageLoad::operator * () const noexcept
+    MaybeInvalid<const ImageReference &> DeferredImageLoad::operator * () const noexcept
     {
         return m_ImageRef;
     }
@@ -115,7 +115,7 @@ namespace YT
         g_DeferredImageLoadBundles.clear();
     }
 
-    Coro<void, ThreadContextType::AnyThread> DeferredImageLoad::AsyncLoad()
+    InlineTask<> DeferredImageLoad::AsyncLoad()
     {
         if (m_ImageData.data())
         {

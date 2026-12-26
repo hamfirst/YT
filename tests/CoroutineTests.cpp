@@ -2,6 +2,7 @@ module;
 
 #include <gtest/gtest.h>
 #include <atomic>
+#include <array>
 #include <chrono>
 #include <condition_variable>
 #include <coroutine>
@@ -21,13 +22,13 @@ import :Types;
 import :JobTypes;
 import :Wait;
 import :Coroutine;
-import :CoroEvent;
+import :CoroGate;
 import :JobManager;
 import :BackgroundTaskManager;
 import :FileMapper;
 
 // Tests of the coroutine machinery itself: return-value lifetimes, void coroutines, every thread
-// context, awaiting across contexts, CoroEvent, moving / destroying coroutines, RunSynchronous.
+// context, awaiting across contexts, CoroGate, moving / destroying coroutines, RunSynchronous.
 // The randomized scheduling stress tests live in JobManagerTests.cpp.
 
 namespace YT
@@ -242,7 +243,7 @@ namespace YT
             co_return;
         }
 
-        Coro<void, ThreadContextType::AnyThread> AnyThreadIncrement(std::atomic<int> * counter)
+        InlineTask<> AnyThreadIncrement(std::atomic<int> * counter)
         {
             counter->fetch_add(1, std::memory_order_relaxed);
             co_return;
@@ -286,7 +287,7 @@ namespace YT
             co_return sum;
         }
 
-        Coro<std::thread::id, ThreadContextType::AnyThread> AnyThreadId()
+        InlineTask<std::thread::id> AnyThreadId()
         {
             co_return std::this_thread::get_id();
         }
@@ -299,7 +300,7 @@ namespace YT
             co_return inner == caller;
         }
 
-        Coro<int, ThreadContextType::AnyThread> AnyThreadViaBackground(int value)
+        InlineTask<int> AnyThreadViaBackground(int value)
         {
             int from_background = co_await BackgroundValue(value);
             co_return from_background + 1;
@@ -339,19 +340,49 @@ namespace YT
         }
 
         // ---------------------------------------------------------------------------------------
-        // CoroEvent
+        // CoroGate
 
-        JobCoro<int> JobWaitsForEvent(CoroEvent * event, int value)
+        JobCoro<int> JobWaitsForGate(CoroGate * gate, int value)
         {
             ExpectJobContext();
-            co_await CoroEventWait(*event);
+            co_await CoroGateWait(*gate);
             ExpectJobContext();
             co_return value;
         }
 
-        BackgroundTask<int> BackgroundTriggersEvent(CoroEvent * event)
+        BackgroundTask<int> BackgroundTriggersGate(CoroGate * gate)
         {
-            event->Trigger();
+            gate->Trigger();
+            co_return 0;
+        }
+
+        // Counts how many times it gets past the co_await, so a double resume shows up as 2.
+        JobCoro<int> JobWaitsForGateCounted(CoroGate * gate, std::atomic<int> * resumes, int value)
+        {
+            co_await CoroGateWait(*gate);
+            resumes->fetch_add(1, std::memory_order_relaxed);
+            co_return value;
+        }
+
+        MainThreadTask<int> MainWaitsForGate(CoroGate * gate, std::atomic<int> * arrived, int value)
+        {
+            ExpectMainThread();
+            arrived->fetch_add(1, std::memory_order_release);
+            co_await CoroGateWait(*gate);
+            ExpectMainThread();
+            co_return value;
+        }
+
+        // Waits until the main-thread waiters have reached their co_await, so the trigger (and with it
+        // the resume) almost always comes from this background thread rather than before they suspend.
+        BackgroundTask<int> BackgroundTriggersGateAfter(CoroGate * gate, std::atomic<int> * arrived, int expected)
+        {
+            while (arrived->load(std::memory_order_acquire) < expected)
+            {
+                std::this_thread::yield();
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            gate->Trigger();
             co_return 0;
         }
     }
@@ -688,23 +719,23 @@ namespace YT
     }
 
     // ---------------------------------------------------------------------------------------------
-    // CoroEvent
+    // CoroGate
 
-    TEST_F(CoroutineTest, CoroEventWakesAllWaiters)
+    TEST_F(CoroutineTest, CoroGateWakesAllWaiters)
     {
-        Watchdog watchdog("CoroEventWakesAllWaiters");
+        Watchdog watchdog("CoroGateWakesAllWaiters");
 
         constexpr int Waiters = 32;
 
-        CoroEvent event;
+        CoroGate gate;
         CoroBundle<int> bundle;
         bundle.Reserve(Waiters);
         for (int i = 0; i < Waiters; ++i)
         {
-            bundle.PushJob(JobWaitsForEvent(&event, i));
+            bundle.PushJob(JobWaitsForGate(&gate, i));
         }
 
-        event.Trigger();
+        gate.Trigger();
         bundle.WaitForCompletion();
 
         for (int i = 0; i < Waiters; ++i)
@@ -713,18 +744,18 @@ namespace YT
         }
     }
 
-    TEST_F(CoroutineTest, CoroEventAlreadyTriggeredDoesNotSuspend)
+    TEST_F(CoroutineTest, CoroGateAlreadyTriggeredDoesNotSuspend)
     {
-        Watchdog watchdog("CoroEventAlreadyTriggeredDoesNotSuspend");
+        Watchdog watchdog("CoroGateAlreadyTriggeredDoesNotSuspend");
 
-        CoroEvent event;
-        event.Trigger();
+        CoroGate gate;
+        gate.Trigger();
 
         CoroBundle<int> bundle;
         bundle.Reserve(8);
         for (int i = 0; i < 8; ++i)
         {
-            bundle.PushJob(JobWaitsForEvent(&event, i));
+            bundle.PushJob(JobWaitsForGate(&gate, i));
         }
         bundle.WaitForCompletion();
 
@@ -735,15 +766,15 @@ namespace YT
     }
 
     // The trigger races the waiters registering, from a background thread.
-    TEST_F(CoroutineTest, CoroEventTriggerRacesWaiters)
+    TEST_F(CoroutineTest, CoroGateTriggerRacesWaiters)
     {
-        Watchdog watchdog("CoroEventTriggerRacesWaiters", 60);
+        Watchdog watchdog("CoroGateTriggerRacesWaiters", 60);
 
         for (int iteration = 0; iteration < 500; ++iteration)
         {
             const int waiters = 1 + iteration % 16;
 
-            CoroEvent event;
+            CoroGate gate;
             CoroBundle<int> bundle;
             bundle.Reserve(static_cast<std::size_t>(waiters) + 1);
 
@@ -752,11 +783,11 @@ namespace YT
             {
                 if (i == trigger_position)
                 {
-                    bundle.PushJob(BackgroundTriggersEvent(&event));
+                    bundle.PushJob(BackgroundTriggersGate(&gate));
                 }
                 else
                 {
-                    bundle.PushJob(JobWaitsForEvent(&event, i));
+                    bundle.PushJob(JobWaitsForGate(&gate, i));
                 }
             }
             bundle.WaitForCompletion();
@@ -768,32 +799,120 @@ namespace YT
         }
     }
 
-    TEST_F(CoroutineTest, CoroEventResetAllowsReuse)
+    // Triggering an already-triggered gate does nothing: the gate stays triggered, nothing is resumed
+    // twice, and later waiters still go straight through.
+    TEST_F(CoroutineTest, CoroGateDoubleTriggerIsHarmless)
     {
-        Watchdog watchdog("CoroEventResetAllowsReuse");
+        Watchdog watchdog("CoroGateDoubleTriggerIsHarmless");
 
-        CoroEvent event;
-        for (int round = 0; round < 3; ++round)
+        CoroGate gate;
+        std::atomic<int> resumes = 0;
+
+        CoroBundle<int> bundle;
+        bundle.Reserve(5);
+        for (int i = 0; i < 4; ++i)
         {
-            EXPECT_FALSE(event.IsTriggered());
+            bundle.PushJob(JobWaitsForGateCounted(&gate, &resumes, i));
+        }
+
+        gate.Trigger();
+        gate.Trigger();
+        EXPECT_TRUE(gate.IsTriggered());
+
+        bundle.PushJob(JobWaitsForGateCounted(&gate, &resumes, 4));
+        bundle.WaitForCompletion();
+        gate.Trigger();
+
+        EXPECT_EQ(resumes.load(), 5);
+        for (int i = 0; i < 5; ++i)
+        {
+            EXPECT_EQ(bundle[i], i);
+        }
+    }
+
+    // A main-thread waiter triggered from a background thread must resume on the main thread: Trigger
+    // hands each waiter back to its own context instead of running it on the triggering thread.
+    // TearDown checks g_ContextViolations, which ExpectMainThread bumps on the wrong thread.
+    TEST_F(CoroutineTest, CoroGateMainThreadWaiterResumesOnMainThread)
+    {
+        Watchdog watchdog("CoroGateMainThreadWaiterResumesOnMainThread");
+
+        constexpr int Waiters = 4;
+
+        for (int iteration = 0; iteration < 20; ++iteration)
+        {
+            CoroGate gate;
+            std::atomic<int> arrived = 0;
 
             CoroBundle<int> bundle;
-            bundle.Reserve(4);
-            for (int i = 0; i < 4; ++i)
+            bundle.Reserve(Waiters + 1);
+            for (int i = 0; i < Waiters; ++i)
             {
-                bundle.PushJob(JobWaitsForEvent(&event, round * 10 + i));
+                bundle.PushJob(MainWaitsForGate(&gate, &arrived, i));
             }
-            event.Trigger();
+            bundle.PushJob(BackgroundTriggersGateAfter(&gate, &arrived, Waiters));
             bundle.WaitForCompletion();
 
-            for (int i = 0; i < 4; ++i)
+            for (int i = 0; i < Waiters; ++i)
             {
-                EXPECT_EQ(bundle[i], round * 10 + i);
+                ASSERT_EQ(bundle[i], i) << "iteration " << iteration;
             }
-
-            EXPECT_TRUE(event.IsTriggered());
-            event.Reset();
         }
+    }
+
+    // Many waiters registering while a background thread triggers: each must be resumed exactly once,
+    // whether it registered before the trigger (resumed by Trigger) or after (went straight through).
+    TEST_F(CoroutineTest, CoroGateEachWaiterResumesExactlyOnce)
+    {
+        Watchdog watchdog("CoroGateEachWaiterResumesExactlyOnce", 60);
+
+        constexpr int Waiters = 32;
+
+        for (int iteration = 0; iteration < 200; ++iteration)
+        {
+            CoroGate gate;
+            std::array<std::atomic<int>, Waiters> resumes{};
+
+            CoroBundle<int> bundle;
+            bundle.Reserve(Waiters + 1);
+
+            const int trigger_position = iteration % (Waiters + 1);
+            for (int i = 0; i <= Waiters; ++i)
+            {
+                if (i == trigger_position)
+                {
+                    bundle.PushJob(BackgroundTriggersGate(&gate));
+                }
+                else
+                {
+                    const int waiter = i < trigger_position ? i : i - 1;
+                    bundle.PushJob(JobWaitsForGateCounted(&gate, &resumes[waiter], waiter));
+                }
+            }
+            bundle.WaitForCompletion();
+
+            for (int waiter = 0; waiter < Waiters; ++waiter)
+            {
+                ASSERT_EQ(resumes[waiter].load(), 1) << "waiter " << waiter << " in iteration " << iteration;
+            }
+        }
+    }
+
+    // Destroying a gate that still has a waiter linked in would leave that coroutine suspended forever
+    // with a dangling node, so the destructor's contract catches it. Death test: needs contracts at
+    // enforce (Debug builds). The waiter is linked in directly, without a coroutine, so nothing has to
+    // be left suspended in the test process itself.
+    TEST_F(CoroutineTest, CoroGateDestroyedWithWaiterViolatesContract)
+    {
+        GTEST_FLAG_SET(death_test_style, "threadsafe");   // worker threads are running
+
+        EXPECT_DEATH(
+            {
+                CoroGate gate;
+                CoroGateWait wait(gate);
+                gate.TryEnqueueWaiter(&wait);
+            },
+            "CoroGate destroyed with pending waiters");
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -856,7 +975,7 @@ namespace YT
     {
         Watchdog watchdog("RunSynchronousAnyThreadInline");
 
-        Coro<std::thread::id, ThreadContextType::AnyThread> coro = AnyThreadId();
+        InlineTask<std::thread::id> coro = AnyThreadId();
         coro.RunSynchronous();
         EXPECT_EQ(coro.GetResult(), std::this_thread::get_id());
     }
@@ -868,7 +987,7 @@ namespace YT
     {
         Watchdog watchdog("RunSynchronousAnyThreadAwaitingBackground", 5);
 
-        Coro<int, ThreadContextType::AnyThread> coro = AnyThreadViaBackground(41);
+        InlineTask<int> coro = AnyThreadViaBackground(41);
         coro.RunSynchronous();
         EXPECT_EQ(coro.GetResult(), 42);
     }

@@ -129,6 +129,27 @@ TEST_F(WidgetTest, HandleDoesNotUpgradeToReusedSlot)
     EXPECT_EQ(LifetimeWidget::s_Destroyed.load(), 2);
 }
 
+// operator delete must release the widget's slot back to the table. Counting slots that are still
+// allocated catches a delete that computes the wrong storage address: the destructor runs, but the slot leaks.
+TEST_F(WidgetTest, LastRefReleasesStorageSlot)
+{
+    auto count_allocated_slots = []()
+    {
+        int count = 0;
+        LifetimeWidget::VisitAllHandles([&](WidgetHandle<LifetimeWidget>) { ++count; });
+        return count;
+    };
+
+    const int before = count_allocated_slots();
+
+    WidgetRef<LifetimeWidget> ref = MakeWidget<LifetimeWidget>(7);
+    EXPECT_EQ(count_allocated_slots(), before + 1);
+
+    ref.Reset();
+    EXPECT_EQ(LifetimeWidget::s_Destroyed.load(), 1);
+    EXPECT_EQ(count_allocated_slots(), before) << "the widget was destroyed but its storage slot was never released";
+}
+
 // The upgrade race: readers call Get() while the owner drops the last reference. A successful Get()
 // must always yield a widget whose destructor has not started, and each widget is destroyed once.
 TEST_F(WidgetTest, ConcurrentGetWhileLastRefDropped)

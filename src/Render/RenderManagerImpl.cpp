@@ -22,6 +22,7 @@ import :Types;
 import :BlockTable;
 import :TransientBuffer;
 import :RenderTypes;
+import :GPUTimeline;
 import :WindowResource;
 import :WindowManager;
 import :RenderManager;
@@ -85,6 +86,8 @@ VKAPI_ATTR static VkBool32 VKAPI_CALL DebugMessageFunc(
 
 namespace YT
 {
+    CoroGate * g_ImageGenerationReadyGate = nullptr;
+
     bool RenderManager::CreateRenderManager(const ApplicationInitInfo & init_info) noexcept
     {
         try
@@ -477,11 +480,8 @@ namespace YT
 
     void RenderManager::CreateTransferManager()
     {
-        const bool enable_transfer_worker_thread =
-            GTransferQueueIndex != GGraphicsQueueIndex || (m_DeviceGraphicsFamilyQueueCount >= 2);
-
         m_TransferManager =
-            MakeUnique<TransferManager>(m_Device.get(), m_TransferQueue, m_Allocator.get(), enable_transfer_worker_thread);
+            MakeUnique<TransferManager>(m_Device.get(), m_GraphicsQueue, m_TransferQueue, m_Allocator.get());
     }
 
     void RenderManager::CreateCommandPool()
@@ -652,8 +652,6 @@ namespace YT
 
     bool RenderManager::RenderWindowResources(const Vector<WindowResource*> & window_resources) noexcept
     {
-        SubmitImageUploadCommandBuffer();
-
         FrameResource & frame_resource = m_FrameResources[m_FrameIndex];
 
         vk::Result result = vk::Result::eSuccess;
@@ -661,13 +659,16 @@ namespace YT
         std::uint64_t current_graphics_semaphore_value = 0;
         result = m_Device->getSemaphoreCounterValue(m_GraphicsSemaphore.get(), &current_graphics_semaphore_value);
 
-        GPUTimePoint time_point;
-        time_point.m_TimelineValue[static_cast<std::size_t>(GPUQueueType::Graphics)] = current_graphics_semaphore_value;
-
         if (result != vk::Result::eSuccess)
         {
             FatalPrint("Failed to get semaphore counter value");
         }
+
+        ProcessImageRetireRequests();
+
+        GPUTimePoint time_point;
+        time_point.SetQueueTimelineValue(GPUQueueType::Graphics, current_graphics_semaphore_value);
+        time_point.SetQueueTimelineValue(GPUQueueType::Transfer, m_TransferManager->GetCompletedTransferSemaphoreValue());
 
         m_PreRenderDelegate.Execute();
 
@@ -802,10 +803,33 @@ namespace YT
             buffer->End();
         }
 
+        ProcessPendingImageDescriptors();
+
+        TransferManagerResult transfer_manager_result =
+            m_TransferManager->RecordTransferWorkForGraphicsQueue(m_GraphicsSemaphore.get(),
+                GPendingFrameTimelineValue, current_graphics_semaphore_value);
+
         // Submit everything
         Vector<vk::CommandBufferSubmitInfo> command_buffer_submit_infos;
-        Vector<vk::SemaphoreSubmitInfo> image_avail_semaphore_wait_infos;
-        Vector<vk::SemaphoreSubmitInfo> render_finished_semaphore_signal_infos;
+        Vector<vk::SemaphoreSubmitInfo> submit_wait_semaphore_infos;
+        Vector<vk::SemaphoreSubmitInfo> submit_trigger_semaphore_infos;
+
+        if (transfer_manager_result.m_CommandBuffer)
+        {
+            command_buffer_submit_infos.emplace_back(transfer_manager_result.m_CommandBuffer);
+            if (transfer_manager_result.m_WaitSemaphore)
+            {
+                vk::SemaphoreSubmitInfo & image_avail_submit_info =
+                    submit_wait_semaphore_infos.emplace_back();
+
+                image_avail_submit_info.setSemaphore(transfer_manager_result.m_WaitSemaphore);
+                image_avail_submit_info.setStageMask(
+                    vk::PipelineStageFlagBits2::eVertexAttributeInput |
+                    vk::PipelineStageFlagBits2::eIndexInput |
+                    vk::PipelineStageFlagBits2::eFragmentShader);
+                image_avail_submit_info.value = transfer_manager_result.m_WaitSemaphoreValue;
+            }
+        }
 
         for (WindowResource * resource_ptr : window_resources)
         {
@@ -813,7 +837,7 @@ namespace YT
             if (resource.m_WasRenderedThisFrame)
             {
                 vk::SemaphoreSubmitInfo & image_avail_submit_info =
-                    image_avail_semaphore_wait_infos.emplace_back();
+                    submit_wait_semaphore_infos.emplace_back();
 
                 image_avail_submit_info.setSemaphore(
                     resource.m_ImageAvailableSemaphores[resource.m_FrameIndex].get());
@@ -821,7 +845,7 @@ namespace YT
                     vk::PipelineStageFlagBits2::eColorAttachmentOutput);
 
                 vk::SemaphoreSubmitInfo & render_finished_submit_info =
-                    render_finished_semaphore_signal_infos.emplace_back();
+                    submit_trigger_semaphore_infos.emplace_back();
 
                 render_finished_submit_info.setSemaphore(
                     resource.m_RenderFinishedSemaphores[resource.m_PresentTracker->GetNextPresentSlotIndex()].get());
@@ -834,15 +858,15 @@ namespace YT
         }
 
         vk::SemaphoreSubmitInfo & timeline_submit_info =
-            render_finished_semaphore_signal_infos.emplace_back();
+            submit_trigger_semaphore_infos.emplace_back();
         timeline_submit_info.setSemaphore(m_GraphicsSemaphore.get());
         timeline_submit_info.setValue(GPendingFrameTimelineValue);
         timeline_submit_info.setStageMask(vk::PipelineStageFlagBits2::eAllCommands);
 
         vk::SubmitInfo2 submit_info;
-        submit_info.setWaitSemaphoreInfos(image_avail_semaphore_wait_infos);
+        submit_info.setWaitSemaphoreInfos(submit_wait_semaphore_infos);
         submit_info.setCommandBufferInfos(command_buffer_submit_infos);
-        submit_info.setSignalSemaphoreInfos(render_finished_semaphore_signal_infos);
+        submit_info.setSignalSemaphoreInfos(submit_trigger_semaphore_infos);
 
         try
         {
@@ -873,42 +897,6 @@ namespace YT
                     }
                 }
             }
-
-            // Do any queued deletes
-            std::erase_if(m_DeferredDeleteInfos,
-                [&](DeferredDeleteInfo & delete_info)
-                {
-                    try
-                    {
-                        if (!delete_info.m_TimelineValues.IsReadyToRelease(time_point))
-                        {
-                            return false;
-                        }
-
-                        if (PresentTracker * tracker = delete_info.m_PresentTracker.get())
-                        {
-                            tracker->Update(m_Device.get(), GPendingFrameTimelineValue);
-                            if (delete_info.m_FreePresentId > tracker->GetCompletePresentId())
-                            {
-                                return false;
-                            }
-                        }
-
-                        if (std::holds_alternative<Function<void()>>(delete_info.m_Data))
-                        {
-                            auto & func = std::get<Function<void()>>(delete_info.m_Data);
-                            func();
-                        }
-
-                        delete_info.ReleaseData();
-                        return true;
-                    }
-                    catch (...)
-                    {
-                        delete_info.ReleaseData();
-                        return true;
-                    }
-                });
         }
         catch (vk::SystemError& err)
         {
@@ -921,6 +909,9 @@ namespace YT
             return false;
         }
 
+        m_TransferManager->NotifyGraphicsSubmitted(GPendingFrameTimelineValue);
+
+        ProcessDeferredDeletes(time_point);
         AllocateTimelineSemaphoreValue();
 
         m_FrameIndex++;
@@ -968,6 +959,16 @@ namespace YT
     void RenderManager::CleanupImmediately()
     {
         m_Device->waitIdle();
+
+        for (const ImageHandle & image_handle : m_ImageDestroyQueue)
+        {
+            m_ImageTable.ReleaseHandle(image_handle);
+        }
+
+        for (const ImageHandle & image_handle : m_BlockedImageDestroys)
+        {
+            m_ImageTable.ReleaseHandle(image_handle);
+        }
 
         Set<PresentTracker *> completed_trackers;
         for (DeferredDeleteInfo & delete_info : m_DeferredDeleteInfos)
@@ -1070,6 +1071,7 @@ namespace YT
             if (variant.m_DeferredSettings == deferred_settings)
             {
                 target_variant = &variant;
+                break;
             }
         }
 
@@ -1127,7 +1129,7 @@ namespace YT
         return m_IndexBufferTypeId;
     }
 
-    BufferDataHandle RenderManager::WriteToBuffer(BufferTypeId buffer_type_id, void * data, std::uint32_t data_size) noexcept
+    MaybeInvalid<BufferDataHandle> RenderManager::WriteToBuffer(BufferTypeId buffer_type_id, void * data, std::uint32_t data_size) noexcept
     {
         auto [ptr, buffer_handle] = ReserveBufferSpace(buffer_type_id, data_size);
 
@@ -1159,82 +1161,47 @@ namespace YT
         if (!m_WhiteImage)
         {
             std::array<unsigned char, 4> white_texture_data = { 255, 255, 255, 255 };
-            m_WhiteImage = CreateImageFromPixels(CreateByteSpan(white_texture_data), 1, 1, ImageFormat::R8G8B8A8Unorm);
+            m_WhiteImage = CreateImageFromPixels(
+                OpaqueBuffer::CreateFromStaticData(CreateByteSpan(white_texture_data)), 1, 1, ImageFormat::R8G8B8A8Unorm);
         }
 
         if (!m_BlackImage)
         {
             std::array<unsigned char, 4> black_texture_data = { 0, 0, 0, 255 };
-            m_BlackImage = CreateImageFromPixels(CreateByteSpan(black_texture_data), 1, 1, ImageFormat::R8G8B8A8Unorm);
+            m_BlackImage = CreateImageFromPixels(
+                OpaqueBuffer::CreateFromStaticData(CreateByteSpan(black_texture_data)), 1, 1, ImageFormat::R8G8B8A8Unorm);
         }
     }
 
-    MaybeInvalid<ImageReference> RenderManager::CreateImage(const Span<const std::byte>& image_file_data) noexcept
+    MaybeInvalid<ImageReference> RenderManager::CreateImage()
     {
-        int tex_width, tex_height, tex_channels;
-        stbi_uc* pixels = stbi_load_from_memory(reinterpret_cast<stbi_uc const *>(image_file_data.data()),
-            static_cast<int>(image_file_data.size()), &tex_width, &tex_height, &tex_channels, STBI_rgb_alpha);
+        ImageBuffer * image_buffer = nullptr;
+        BlockTableHandle handle = m_ImageTable.AllocateHandleAndGetPointer(&image_buffer, m_Device, m_Allocator);
 
-        auto _ = gsl::finally([&]()
+        if (!handle)
         {
-            if (pixels)
-            {
-                stbi_image_free(pixels);
-            }
-        });
-
-        if (!pixels)
-        {
-            return {};
+            FatalPrint("Failed to allocate image slot");
+            return{};
         }
 
-        ImageFormat format = ImageFormat::R8G8B8A8Unorm;
-        Span<const std::byte> pixel_span(reinterpret_cast<const std::byte *>(pixels), tex_width * tex_height * 4);
-        return CreateImageFromPixels(pixel_span, tex_width, tex_height, format);
+        ImageHandle image_handle = MakeCustomBlockTableHandle<ImageHandle>(handle);
+        std::uint32_t image_index = ImageTable::GetHandleIndex(image_handle);
+
+        image_buffer->SetDescriptorIndex(image_index);
+
+        return ImageReference{ image_handle, image_index };
     }
 
-    MaybeInvalid<ImageReference> RenderManager::CreateImageFromPixels(const Span<const std::byte>& data,
+    MaybeInvalid<ImageReference> RenderManager::CreateImageFromPixels(OpaqueBuffer && buffer,
         std::uint32_t width, std::uint32_t height, ImageFormat format) noexcept
     {
-        try
+        ImageReference image_reference = CreateImage();
+        if (!SetImagePixels(image_reference.GetHandle(), std::forward<OpaqueBuffer>(buffer), width, height, format))
         {
-            if (data.size() != width * height * GetBytesPerPixel(format))
-            {
-                FatalPrint("Image buffer not providing the correct number of bytes");
-                return {};
-            }
-
-            UniquePtr<StagingBuffer> staging_buffer =
-                MakeUnique<StagingBuffer>(m_Device.get(), m_Allocator.get(), data);
-            m_ImageTransferStagingBuffers.emplace_back(std::move(staging_buffer));
-
-            auto handle = m_ImageTable.AllocateHandle(m_Device, m_Allocator,
-                width, height, format);
-
-            ImageBuffer * image_buffer = m_ImageTable.ResolveHandle(handle);
-            m_ImagePreTransferMemoryBarriers.emplace_back(image_buffer->TransitionToLayout(ImageLayout::TransferDest));
-            m_ImagePostTransferMemoryBarriers.emplace_back(image_buffer->TransitionToLayout(ImageLayout::ShaderRead));
-
-            auto image_handle = MakeCustomBlockTableHandle<ImageHandle>(handle);
-            std::uint32_t image_index = ImageTable::GetHandleIndex(image_handle);
-
-            m_ImageTransferInfos.emplace_back(ImageTransferInfo
-                {
-                    .m_ImageHandle = { handle },
-                    .m_Image = image_buffer->GetImage(),
-                    .m_Width = width,
-                    .m_Height = height,
-                });
-
-            return { image_handle, width, height, image_index };
-        }
-        catch (...)
-        {
-            FatalPrint("Failed to allocate staging buffer");
             return {};
         }
 
-        return {};
+        return image_reference;
     }
 
     MaybeInvalid<ImageReference> RenderManager::CreateImageFromNativeHandle(
@@ -1242,18 +1209,53 @@ namespace YT
     {
         auto image = reinterpret_cast<VkImage>(native_handle);
 
-        auto handle = m_ImageTable.AllocateHandle(m_Device, m_Allocator,
+        ImageBuffer * image_buffer = nullptr;
+        BlockTableHandle handle = m_ImageTable.AllocateHandleAndGetPointer(&image_buffer, m_Device, m_Allocator,
             image, width, height, ImageFormat::R8G8B8A8Unorm);
 
         auto image_handle = MakeCustomBlockTableHandle<ImageHandle>(handle);
         std::uint32_t image_index = image_handle.m_BlockIndex * ImageTable::BlockSizeValue + image_handle.m_ElemIndex;
 
-        return { image_handle, width, height, image_index };
+        image_buffer->SetDescriptorIndex(image_index);
+
+        m_PendingDescriptorWrites.Emplace(image_handle);
+
+        return ImageReference{ image_handle, image_index };
+    }
+
+    bool RenderManager::SetImagePixels(ImageHandle image_handle, OpaqueBuffer && buffer, std::uint32_t width,
+        std::uint32_t height, ImageFormat format)
+    {
+        const bool size_matches = buffer.GetData().size() == width * height * GetBytesPerPixel(format);
+        contract_assert(size_matches && "Image buffer not providing the correct number of bytes");
+        if (!size_matches)
+        {
+            return false;
+        }
+
+        if (ImageBuffer * image_buffer = m_ImageTable.ResolveHandle(image_handle))
+        {
+            image_buffer->CreateImageResources(width, height, format);
+
+            m_PendingDescriptorWrites.Emplace(image_handle);
+
+            m_TransferManager->RequestImmediateTransfer(ImageTransferRequest{
+                .m_TargetImage = image_buffer,
+                .m_SrcBuffer = std::move(buffer),
+                .m_DestX = 0,
+                .m_DestY = 0,
+                .m_SrcWidth = width,
+                .m_SrcHeight = height,
+            });
+
+            return true;
+        }
+        return false;
     }
 
     void RenderManager::FinalizeDeferredImageLoad() noexcept
     {
-        m_ImageGenerationReadyEvent.Trigger();
+        GetImageGenerationReadyGate().Trigger();
         DeferredImageLoadInternal::Finalize();
         if (g_FontManager)
         {
@@ -1261,23 +1263,72 @@ namespace YT
         }
     }
 
-    void RenderManager::DestroyImage(ImageHandle handle) noexcept
+    void RenderManager::RetireImage(ImageHandle handle) noexcept
+    {
+        if (!m_ImageTable.UniquifyHandle(handle))
+        {
+            // The handle is already invalid
+            return;
+        }
+
+        const std::scoped_lock lock(m_ImageDestroyMutex);
+        m_ImageDestroyQueue.emplace_back(handle);
+    }
+
+    Optional<ImageSize> RenderManager::GetImageSize(ImageHandle handle) const noexcept
+    {
+        if (const ImageBuffer * image = m_ImageTable.ResolveHandle(handle))
+        {
+            return image->GetImageSize();
+        }
+        return {};
+    }
+
+    void RenderManager::SetImageSize(ImageHandle handle, ImageSize new_size) noexcept
     {
         if (ImageBuffer * image = m_ImageTable.ResolveHandle(handle))
         {
-            image->VisitRenderResources([&](auto & resource)
-            {
-                PushDeferredDeleteObject(
-                    GPUTimePoint::GraphicsOnlyTimePoint(GPendingFrameTimelineValue), std::move(resource));
-            });
+            image->SetImageSize(new_size);
         }
-        m_ImageTable.ReleaseHandle(handle);
+    }
+
+    bool RenderManager::IsImageLoaded(ImageHandle handle) const noexcept
+    {
+        if (const ImageBuffer * image = m_ImageTable.ResolveHandle(handle))
+        {
+            if (image->GetUsageRecord().IsAnyQueueBlocked())
+            {
+                return false;
+            }
+
+            return true;
+        }
+        return false;
     }
 
     void RenderManager::RegisterRenderGlobals()
     {
         m_GlobalBufferTypeId = RegisterShaderBufferStruct<GlobalData>(1);
         m_IndexBufferTypeId = RegisterShaderBufferStruct<IndexData>(128 * 1024);
+    }
+
+    void RenderManager::InitImageGenerationReadyGate() noexcept
+    {
+        contract_assert(g_ImageGenerationReadyGate == nullptr);
+        g_ImageGenerationReadyGate = new CoroGate;
+    }
+
+    void RenderManager::CleanupImageGenerationReadyGate() noexcept
+    {
+        contract_assert(g_ImageGenerationReadyGate != nullptr);
+        delete g_ImageGenerationReadyGate;
+        g_ImageGenerationReadyGate = nullptr;
+    }
+
+    CoroGate & RenderManager::GetImageGenerationReadyGate() noexcept
+    {
+        contract_assert(g_ImageGenerationReadyGate != nullptr);
+        return *g_ImageGenerationReadyGate;
     }
 
     bool RenderManager::CreateSwapChainResources(WindowResource & resource) noexcept
@@ -1938,137 +1989,136 @@ namespace YT
         return false;
     }
 
-    bool RenderManager::SubmitImageUploadCommandBuffer() noexcept
+    void RenderManager::ProcessPendingImageDescriptors() noexcept
     {
-        if (m_ImageTransferInfos.empty())
-        {
-            return false;
-        }
+        Vector<ImageHandle> image_handles = m_PendingDescriptorWrites.Drain();
 
-        // Make sure all arrays match
-        contract_assert(m_ImageTransferInfos.size() == m_ImageTransferStagingBuffers.size());
-        contract_assert(m_ImageTransferInfos.size() == m_ImagePreTransferMemoryBarriers.size());
-        contract_assert(m_ImageTransferInfos.size() == m_ImagePostTransferMemoryBarriers.size());
+        Vector<vk::DescriptorImageInfo> image_infos;
+        image_infos.reserve(image_handles.size());
+        Vector<vk::WriteDescriptorSet> write_sets;
+        write_sets.reserve(image_handles.size());
 
-        // Remove any invalid images. Iterate backwards so erasing never shifts elements we haven't visited yet.
-        for (std::size_t index = m_ImageTransferInfos.size(); index-- > 0; )
+        for (auto image_handle : image_handles)
         {
-            if (!m_ImageTable.ResolveHandle(m_ImageTransferInfos[index].m_ImageHandle))
+            if (ImageBuffer * image_buffer = m_ImageTable.ResolveHandle(image_handle))
             {
-                m_ImageTransferInfos.erase(m_ImageTransferInfos.begin() + index);
-                m_ImagePreTransferMemoryBarriers.erase(m_ImagePreTransferMemoryBarriers.begin() + index);
-                m_ImagePostTransferMemoryBarriers.erase(m_ImagePostTransferMemoryBarriers.begin() + index);
+                vk::DescriptorImageInfo & image_info = image_infos.emplace_back();
+                image_info.setImageLayout(vk::ImageLayout::eShaderReadOnlyOptimal);
+                image_info.setImageView(image_buffer->GetImageView());
+                image_info.setSampler(image_buffer->GetSampler());
 
-                PushDeferredDeleteObject(GPUTimePoint::GraphicsOnlyTimePoint(GPendingFrameTimelineValue),
-                    std::move(m_ImageTransferStagingBuffers[index]));
-                m_ImageTransferStagingBuffers.erase(m_ImageTransferStagingBuffers.begin() + index);
+                vk::WriteDescriptorSet & write_set = write_sets.emplace_back();
+                write_set.setDstSet(m_ImageDescriptorSet.get());
+                write_set.setDstBinding(0);
+                write_set.setDstArrayElement(ImageTable::GetHandleIndex(image_handle));
+                write_set.setDescriptorType(vk::DescriptorType::eCombinedImageSampler);
+                write_set.setDescriptorCount(1);
+                write_set.setPImageInfo(&image_info);
             }
         }
 
-        contract_assert(m_ImageTransferInfos.size() == m_ImageTransferStagingBuffers.size());
-        contract_assert(m_ImageTransferInfos.size() == m_ImagePreTransferMemoryBarriers.size());
-        contract_assert(m_ImageTransferInfos.size() == m_ImagePostTransferMemoryBarriers.size());
+        m_Device->updateDescriptorSets(write_sets, {});
+    }
 
-        contract_assert(m_TransferManager);
-
-        try
+    void RenderManager::ProcessImageRetireRequests() noexcept
+    {
+        std::erase_if(m_BlockedImageDestroys, [&](const ImageHandle & handle)
         {
-            vk::CommandBufferAllocateInfo allocate_info;
-            allocate_info.commandPool = m_CommandPool.get();
-            allocate_info.level = vk::CommandBufferLevel::ePrimary;
-            allocate_info.commandBufferCount = 1;
-
-            auto buffer_list = m_Device->allocateCommandBuffersUnique(allocate_info);
-            vk::UniqueCommandBuffer upload_command_buffer = std::move(buffer_list.front());
-
-            vk::CommandBufferBeginInfo begin_info;
-            upload_command_buffer->begin(begin_info);
-
-            // Pre transfer pipeline barriers
-            vk::DependencyInfo dep_info;
-            dep_info.setImageMemoryBarriers(m_ImagePreTransferMemoryBarriers);
-            upload_command_buffer->pipelineBarrier2(dep_info);
-
-            // Transfer
-            for (std::size_t index = 0; index < m_ImageTransferInfos.size(); index++)
+            ImageBuffer * image = m_ImageTable.ResolveHandle(handle);
+            if (image)
             {
-                m_ImageTransferStagingBuffers[index]->Transfer(upload_command_buffer.get(),
-                    m_ImageTransferInfos[index].m_Image,
-                    m_ImageTransferInfos[index].m_Width, m_ImageTransferInfos[index].m_Height);
-
-                PushDeferredDeleteObject(GPUTimePoint::GraphicsOnlyTimePoint(GPendingFrameTimelineValue),
-                    std::move(m_ImageTransferStagingBuffers[index]));
-            }
-
-            // Post transfer pipeline barriers
-            dep_info.setImageMemoryBarriers(m_ImagePostTransferMemoryBarriers);
-            upload_command_buffer->pipelineBarrier2(dep_info);
-
-            upload_command_buffer->end();
-
-            vk::CommandBufferSubmitInfo command_buffer_submit_info;
-            command_buffer_submit_info.setCommandBuffer(upload_command_buffer.get());
-
-            std::array command_buffer_submit_infos{ command_buffer_submit_info };
-
-            vk::SubmitInfo2 submit_info;
-            submit_info.setCommandBufferInfos(command_buffer_submit_infos);
-
-            vk::Result result = m_GraphicsQueue.submit2(1, &submit_info, vk::Fence{});
-
-            PushDeferredDeleteObject(GPUTimePoint::GraphicsOnlyTimePoint(GPendingFrameTimelineValue),
-                std::move(upload_command_buffer));
-
-            Vector<vk::DescriptorImageInfo> image_infos;
-            image_infos.reserve(m_ImageTransferInfos.size());
-            Vector<vk::WriteDescriptorSet> write_sets;
-            write_sets.reserve(m_ImageTransferInfos.size());
-            Vector<vk::CopyDescriptorSet> copy_sets;
-
-            for (std::size_t index = 0; index < m_ImageTransferInfos.size(); index++)
-            {
-                ImageHandle handle = m_ImageTransferInfos[index].m_ImageHandle;
-                if (ImageBuffer * image = m_ImageTable.ResolveHandle(handle))
+                if (!image->GetUsageRecord().IsAnyQueueBlocked())
                 {
-                    std::uint32_t descriptor_index = ImageTable::GetHandleIndex(handle);
-                    vk::DescriptorImageInfo & image_info = image_infos.emplace_back();
-                    image_info.setImageLayout(vk::ImageLayout::eShaderReadOnlyOptimal);
-                    image_info.setImageView(image->GetImageView());
-                    image_info.setSampler(image->GetSampler());
-
-                    vk::WriteDescriptorSet & descriptor_write = write_sets.emplace_back();
-                    descriptor_write.setDstSet(m_ImageDescriptorSet.get());
-                    descriptor_write.setDstBinding(0);
-                    descriptor_write.setDescriptorType(vk::DescriptorType::eCombinedImageSampler);
-                    descriptor_write.setDstArrayElement(descriptor_index);
-                    descriptor_write.setDescriptorCount(1);
-                    descriptor_write.setPImageInfo(&image_info);
+                    GPUTimePoint release_time_point =
+                        image->GetUsageRecord().Snapshot().Max(GPUTimePoint::GraphicsOnlyTimePoint(GPendingFrameTimelineValue));
+                    PushDeferredDeleteCallback(release_time_point, [this, handle]
+                    {
+                        m_ImageTable.ReleaseHandle(handle);
+                    });
+                    return true;
                 }
             }
-
-            m_Device->updateDescriptorSets(write_sets, copy_sets);
-
-            m_ImageTransferInfos.clear();
-            m_ImageTransferStagingBuffers.clear();
-            m_ImagePreTransferMemoryBarriers.clear();
-            m_ImagePostTransferMemoryBarriers.clear();
-
-            if (result != vk::Result::eSuccess)
+            else
             {
-                FatalPrint("Failed to submit image upload command buffer");
+                return true;
             }
 
-            return true;
+            return false;
+        });
+
+        const std::scoped_lock lock(m_ImageDestroyMutex);
+        for (const ImageHandle & handle : m_ImageDestroyQueue)
+        {
+            ImageBuffer * image = m_ImageTable.ResolveHandle(handle);
+            if (image)
+            {
+                if (!image->GetUsageRecord().IsAnyQueueBlocked())
+                {
+                    GPUTimePoint release_time_point =
+                        image->GetUsageRecord().Snapshot().Max(GPUTimePoint::GraphicsOnlyTimePoint(GPendingFrameTimelineValue));
+                    PushDeferredDeleteCallback(release_time_point, [this, handle]
+                    {
+                        m_ImageTable.ReleaseHandle(handle);
+                    });
+                }
+                else
+                {
+                    m_BlockedImageDestroys.emplace_back(handle);
+                }
+            }
+        }
+
+        m_ImageDestroyQueue.clear();
+    }
+
+    void RenderManager::ProcessDeferredDeletes(const GPUTimePoint & time_point) noexcept
+    {
+        try
+        {
+            // Do any queued deletes
+            std::erase_if(m_DeferredDeleteInfos,
+                [&](DeferredDeleteInfo & delete_info)
+                {
+                    try
+                    {
+                        if (!delete_info.m_TimelineValues.IsReadyToRelease(time_point))
+                        {
+                            return false;
+                        }
+
+                        if (PresentTracker * tracker = delete_info.m_PresentTracker.get())
+                        {
+                            tracker->Update(m_Device.get(), GPendingFrameTimelineValue);
+                            if (delete_info.m_FreePresentId > tracker->GetCompletePresentId())
+                            {
+                                return false;
+                            }
+                        }
+
+                        if (std::holds_alternative<Function<void()>>(delete_info.m_Data))
+                        {
+                            auto & func = std::get<Function<void()>>(delete_info.m_Data);
+                            func();
+                        }
+
+                        delete_info.ReleaseData();
+                        return true;
+                    }
+                    catch (...)
+                    {
+                        delete_info.ReleaseData();
+                        return true;
+                    }
+                });
         }
         catch (vk::SystemError& err)
         {
-            FatalPrint("Failed to submit command buffer: {}", err.what());
+            FatalPrint("Failed to process deferred deletes {}", err.what());
         }
         catch (...)
         {
-            FatalPrint("Failed to submit command buffer: unknown exception");
+            FatalPrint("Failed to process deferred deletes unknown exception");
         }
-        return false;
     }
 
     std::uint64_t RenderManager::AllocateTimelineSemaphoreValue() noexcept

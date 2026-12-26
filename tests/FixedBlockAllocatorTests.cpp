@@ -292,4 +292,95 @@ namespace YT::Tests
         ASSERT_NE(ptr, nullptr);
         allocator.Free(ptr);
     }
+
+    // ---------------------------------------------------------------------------------------------
+    // Thread exit. Each test uses its own specialization: only one instance of a specialization may
+    // be alive at a time, and the fixture above already holds one of <uint64_t, 128, 512>.
+
+    // A thread's cache must go back to the shared pool when the thread exits. Before that was fixed,
+    // every thread that started and stopped stranded its cache's blocks, so the pool kept growing
+    // until it hit its growth limit and terminated (it took about 190 job-system restarts).
+    TEST(ThreadCachedFixedBlockAllocatorThreadExitTest, ExitingThreadsReturnTheirCaches)
+    {
+        constexpr std::size_t InitialPerThread = 64;
+        constexpr int NumThreads = 50;
+        ThreadCachedFixedBlockAllocator<uint64_t, InitialPerThread, 256> allocator;
+
+        // Threads run one after another; each takes a full cache, uses every block in it, and exits.
+        std::set<void *> every_block_seen;
+        for (int thread_index = 0; thread_index < NumThreads; ++thread_index)
+        {
+            std::vector<void *> blocks;
+            std::thread thread([&]()
+            {
+                allocator.MakeLocalAllocator();
+                for (std::size_t i = 0; i < InitialPerThread; ++i)
+                {
+                    blocks.push_back(allocator.Allocate());
+                }
+                for (void * block : blocks)
+                {
+                    allocator.Free(block);
+                }
+            });
+            thread.join();
+            every_block_seen.insert(blocks.begin(), blocks.end());
+        }
+
+        // If exiting threads return their caches, later threads keep reusing the same few blocks. If
+        // they don't, every thread needs fresh ones and the count grows by a full cache per thread.
+        EXPECT_LE(every_block_seen.size(), 4 * InitialPerThread)
+            << "exiting threads did not return their cached blocks to the shared pool";
+    }
+
+    // A thread can outlive an allocator instance it used. Destroying the instance must clear that
+    // thread's cache pointer and release guard, or the guard would tear down the destroyed instance
+    // when the thread exits (this crashed at process exit when the main thread did it).
+    TEST(ThreadCachedFixedBlockAllocatorThreadExitTest, ThreadOutlivingAllocatorExitsCleanly)
+    {
+        std::thread thread([]()
+        {
+            {
+                ThreadCachedFixedBlockAllocator<uint64_t, 16, 64> first;
+                first.MakeLocalAllocator();
+                void * block = first.Allocate();
+                ASSERT_NE(block, nullptr);
+                first.Free(block);
+            }
+
+            // A later instance of the same specialization on the same thread must start clean
+            {
+                ThreadCachedFixedBlockAllocator<uint64_t, 16, 64> second;
+                second.MakeLocalAllocator();
+                void * block = second.Allocate();
+                ASSERT_NE(block, nullptr);
+                second.Free(block);
+            }
+        });
+
+        thread.join();      // the thread's release guard runs here; it must not touch either instance
+        SUCCEED();
+    }
+
+    // Freeing a block after the thread's cache has been torn down (for example from another
+    // thread_local's destructor during thread exit) must fall back to the shared pool.
+    TEST(ThreadCachedFixedBlockAllocatorThreadExitTest, FreeAfterTeardownGoesToSharedPool)
+    {
+        ThreadCachedFixedBlockAllocator<uint64_t, 8, 32> allocator;
+
+        std::thread thread([&]()
+        {
+            allocator.MakeLocalAllocator();
+            void * block = allocator.Allocate();
+            ASSERT_NE(block, nullptr);
+
+            allocator.Teardown();
+            allocator.Free(block);      // no local cache any more: must not fail its contract
+        });
+        thread.join();
+
+        // The allocator is destroyed here, on the main thread; its check that no other thread still
+        // has a cache in it must pass now that the worker has exited.
+        SUCCEED();
+    }
 }

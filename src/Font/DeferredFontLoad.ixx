@@ -3,6 +3,7 @@ export module YT:DeferredFontLoad;
 import std;
 
 import :Types;
+import :FontTypes;
 import :FontReference;
 import :FontLoad;
 import :Coroutine;
@@ -10,8 +11,6 @@ import :FileMapper;
 
 namespace YT
 {
-    export class DeferredFontLoad;
-
     enum class DeferredFontLoadState
     {
         PreStartup,
@@ -19,7 +18,8 @@ namespace YT
         Finalized,
     };
 
-    export DeferredFontLoad * g_DeferredFontLoadHead = nullptr;
+    export constinit DeferredFontLoad * g_DeferredFontLoadHead = nullptr;
+    export constinit DeferredFontLoad * g_DeferredFontTeardownHead = nullptr;
     export DeferredFontLoadState g_DeferredFontLoadState = DeferredFontLoadState::PreStartup;
 
     class DeferredFontLoad
@@ -35,18 +35,29 @@ namespace YT
 
         ~DeferredFontLoad();
 
-        operator const FontReference & () const noexcept;
-        const FontReference & operator -> () const noexcept;
-        const FontReference & operator * () const noexcept;
+        operator MaybeInvalid<const FontReference &> () const noexcept;
+        const FontReference * operator -> () const noexcept;
+        MaybeInvalid<const FontReference &> operator * () const noexcept;
 
     protected:
         friend class DeferredFontLoadInternal;
+        friend class FontManager;
 
         static void Start() noexcept;
         static void Finalize() noexcept;
 
+        static void ReleaseAll(FontManager * font_manager) noexcept;
+
     protected:
-        Coro<void, ThreadContextType::AnyThread> AsyncLoad();
+        InlineTask<> AsyncLoad();
+
+    private:
+        /**
+         * Removes this load from the intrusive list starting at `head`; does nothing if it isn't in
+         * that list. Only touches raw pointers (the list heads are plain globals and the links live in
+         * the loads themselves), so it is safe during static destruction in any order.
+         */
+        void UnlinkFrom(DeferredFontLoad *& head) noexcept;
 
     private:
         Span<const std::byte> m_FontData{};

@@ -9,7 +9,9 @@ import vulkan;
 
 import :Types;
 import :RenderTypes;
-import :MultiProducerSingleConsumer;
+import :LockingQueue;
+import :LockingVector;
+import :WaitableQueue;
 import :StagingBuffer;
 import :StaticBuffer;
 import :StagingBufferPool;
@@ -17,22 +19,49 @@ import :ImageBuffer;
 import :OpaqueBuffer;
 import :Coroutine;
 import :DeferredObjectPool;
+import :CommandBufferRing;
+
 
 namespace YT
 {
-    export struct ImageTransferRequest
+    enum class TransferManagerMode
     {
-        ImageBuffer & m_TargetImage;
-        OpaqueBuffer m_Buffer;
+        GraphicsQueueOnly,
+        SingleQueueFamily,
+        MultithreadedTransfer
+    };
 
-        std::uint32_t m_DestX = 0;
-        std::uint32_t m_DestY = 0;
-        std::uint32_t m_SourceWidth = 0;
-        std::uint32_t m_SourceHeight = 0;
+    struct ImageTransferRequest
+    {
+        ImageBuffer * m_TargetImage;
+        OpaqueBuffer m_SrcBuffer;
+
+        std::int32_t m_DestX = 0;
+        std::int32_t m_DestY = 0;
+        std::uint32_t m_SrcWidth = 0;
+        std::uint32_t m_SrcHeight = 0;
 
         std::uint32_t m_MipLevel = 0;
         std::uint32_t m_Layer = 0;
     };
+
+    struct BufferTransferRequest
+    {
+        StaticBuffer * m_TargetBuffer;
+        OpaqueBuffer m_SrcBuffer;
+
+        std::uint64_t m_DestBufferOffset = 0;
+        std::uint64_t m_Size = 0;
+    };
+
+    struct TransferManagerResult
+    {
+        MaybeInvalid<vk::CommandBuffer> m_CommandBuffer = nullptr;
+        MaybeInvalid<vk::Semaphore> m_WaitSemaphore = nullptr;
+        std::uint64_t m_WaitSemaphoreValue = 0;
+    };
+
+    using GenericTransferRequest = std::variant<ImageTransferRequest, BufferTransferRequest>;
 
     /**
      * Owns upload-queue resources for buffer-to-image (and related) transfers: a CommandPool scoped to the
@@ -43,7 +72,7 @@ namespace YT
     export class TransferManager final
     {
     public:
-        TransferManager(vk::Device device, vk::Queue upload_queue, vma::Allocator allocator, bool enable_worker_thread);
+        TransferManager(vk::Device device, vk::Queue graphics_queue, vk::Queue transfer_queue, vma::Allocator allocator);
         TransferManager(const TransferManager &) = delete;
         TransferManager & operator=(const TransferManager &) = delete;
         TransferManager(TransferManager &&) = delete;
@@ -51,97 +80,125 @@ namespace YT
 
         ~TransferManager() noexcept;
 
-        void Update(vk::Queue graphics_queue) noexcept;
+        TransferManagerResult RecordTransferWorkForGraphicsQueue(
+            vk::Semaphore graphics_semaphore,
+            std::uint64_t pending_graphics_timeline_value,
+            std::uint64_t completed_graphics_timeline_value) noexcept;
 
-        void RequestImmediateTransfer(ImageTransferRequest && request) noexcept;
+        void NotifyGraphicsSubmitted(std::uint64_t submitted_graphics_timeline_value);
 
-    private:
-        void PreallocateTransferBuffers() noexcept;
+        bool RequestImmediateTransfer(ImageTransferRequest && request) noexcept;
+        bool RequestImmediateTransfer(BufferTransferRequest && request) noexcept;
 
-        std::byte * AllocateStagingBufferMemory(std::size_t size) noexcept;
+        bool RequestAsyncTransfer(GPUQueueBlockGuard block_guard, ImageTransferRequest && request) noexcept;
+        bool RequestAsyncTransfer(GPUQueueBlockGuard block_guard, BufferTransferRequest && request) noexcept;
 
-        [[nodiscard]] static bool CopyMeritsAsyncThread(std::size_t size);
-        [[nodiscard]] static bool TransferMeritsAsyncThread(std::size_t size);
-
-        [[nodiscard]] vk::UniqueCommandBuffer AllocatePrimaryUploadCommandBuffer();
-
-        [[nodiscard]] vk::Result SubmitToUploadQueue(vk::CommandBuffer command_buffer,
-            vk::Fence fence = vk::Fence{});
-
-        [[nodiscard]] BackgroundTask<void> Copy(const OpaqueBuffer & src_buffer, void * dst);
-
-        void Run() noexcept;
-
-        struct TransferWork;
-        void SubmitWork(const TransferWork & work, vk::CommandBuffer & command_buffer, vk::Queue queue) noexcept;
-
+        std::uint64_t GetCompletedTransferSemaphoreValue() const noexcept;
     private:
 
-        vk::Device m_Device{};
-        vk::Queue m_TransferQueue{};
-        vma::Allocator m_Allocator{};
-
-        StagingBufferPool m_StagingBufferPool;
-
-        vk::UniqueCommandPool m_CommandPool;
-        vk::UniqueSemaphore m_TransferSemaphore{};
-        std::uint64_t m_TransferSemaphoreValue = 0;
-
-        std::atomic_bool m_Running = false;
-        std::counting_semaphore<> m_ThreadSemaphore;
-
-        Thread m_WorkerThread;
-
-        struct TransferBuffer
+        struct UploadInfo
         {
-            StagingBuffer m_StagingBuffer;
-            bool b_IsOverflowStagingBuffer = false;
-            std::uint64_t m_TimelineValue = 0;
-            std::uint64_t m_LastUsageFrame = 0;
+            GenericTransferRequest m_Request;
+            StagingBufferAllocation m_Allocation;
+            GPUQueueBlockGuard m_BlockGuard;
         };
 
-        Vector<TransferBuffer> m_TransferBuffers;
-    private:
-
-        struct ImageCopyInfo
+        struct ImageQueueTransfer
         {
-            StagingBuffer * m_StagingBuffer = nullptr;
-            ImageBuffer * m_ImageBuffer = nullptr;
-
-            std::uint64_t m_SourceBufferOffset = 0;
-            std::uint32_t m_SourceWidth = 0;
-            std::uint32_t m_SourceHeight = 0;
-
-            std::int32_t m_DestinationX = 0;
-            std::int32_t m_DestinationY = 0;
+            ImageBuffer * m_TargetImage;
+            vk::ImageMemoryBarrier2 m_PipelineBarrier{};
+            std::uint64_t m_SemaphoreValue = 0;
+            GPUQueueBlockGuard m_BlockGuard = {};
         };
 
-        struct BufferCopyInfo
+        struct BufferQueueTransfer
         {
-            StagingBuffer * m_StagingBuffer = nullptr;
-            StaticBuffer * m_Buffer = nullptr;
+            StaticBuffer * m_TargetBuffer;
+            std::uint64_t m_SemaphoreValue = 0;
+            GPUQueueBlockGuard m_BlockGuard = {};
+        };
 
-            std::uint64_t m_SourceBufferOffset = 0;
-            std::uint64_t m_DestinationBufferOffset = 0;
-            std::uint64_t m_Size = 0;
+        struct AllocationHold
+        {
+            StagingBufferAllocation m_Allocation;
+            std::uint64_t m_SemaphoreValue = 0;
+        };
+
+        struct PendingCompletion
+        {
+            std::variant<ImageBuffer *, StaticBuffer *> m_Target;
+            std::uint64_t m_SemaphoreValue = 0;
+            GPUQueueBlockGuard m_BlockGuard;
         };
 
         struct TransferWork
         {
-            Vector<vk::ImageMemoryBarrier2> m_PreTransferBarriers;
-            Vector<vk::ImageMemoryBarrier2> m_PostTransferBarriers;
+            Vector<vk::ImageMemoryBarrier2> m_PreTransferImageBarriers;
+            Vector<vk::ImageMemoryBarrier2> m_PostTransferImageBarriers;
+            Vector<vk::MemoryBarrier2> m_BufferMemoryBarriers;
 
-            Vector<ImageCopyInfo> m_ImageCopyInfos;
-            Vector<BufferCopyInfo> m_BufferCopyInfos;
+            bool m_AddedBufferMemoryBarrier = false;
 
-            std::uint64_t m_WaitSemaphoreValue = 0;
-            std::uint64_t m_SignalSemaphoreValue = 0;
+            std::uint64_t m_TransferTimelineValue = 0;
+
+            Vector<UploadInfo> m_UploadInfos;
         };
 
-        Optional<TransferWork> m_GraphicsQueueWork;
-        Optional<TransferWork> m_TransferQueueWork;
+        void TransferThreadMain() noexcept;
 
-        Optional<TransferWork> m_GraphicsToTransferWork;
-        Optional<TransferWork> m_TransferToGraphicsWork;
+        void ProcessGraphicsLane(TransferWork & transfer_work) noexcept;
+        void ProcessTransferLane(TransferWork & transfer_work) noexcept;
+
+        std::uint64_t RunTransferQueueWork() noexcept;
+
+        [[nodiscard]] static bool CopyMeritsAsync(std::size_t size) noexcept;
+
+        bool PushUpload(GenericTransferRequest && request, LockingVector<UploadInfo> & upload_list,
+            OptionalPtr<GPUQueueBlockGuard> block_guard, OptionalPtr<WakeSignal> wake_signal,
+            StagingBufferPool & pool, std::uint64_t last_timeline_value)  noexcept;
+
+        static bool IsTransferWorkEmpty(const TransferWork & transfer_work) noexcept;
+
+        template <std::invocable<ImageTransferRequest &> ImageHandler, std::invocable<BufferTransferRequest &> BufferHandler>
+        static void FinalizeTransferWork(TransferWork & transfer_work, std::uint64_t guard_completion_value,
+            ImageHandler && image_handler, BufferHandler && buffer_handler) noexcept;
+
+        [[nodiscard]] static bool RecordTransferWork(const TransferWork & work, vk::CommandBuffer command_buffer) noexcept;
+
+    private:
+
+        vk::Device m_Device{};
+        vk::Queue m_GraphicsQueue{};
+        vk::Queue m_TransferQueue{};
+        vma::Allocator m_Allocator{};
+        Thread m_WorkerThread;
+        TransferManagerMode m_TransferManagerMode{};
+
+        // Async inputs
+        alignas(CacheLineSize) LockingVector<UploadInfo> m_PendingImmediateUploads;
+
+        alignas(CacheLineSize) LockingVector<UploadInfo> m_PendingAsyncUploads;
+        WakeSignal m_TransferWakeSignal;
+
+        // Graphics lane
+        alignas(CacheLineSize) StagingBufferPool m_GraphicsStagingBufferPool;
+        CommandBufferRing<FrameResourceCount> m_GraphicsCommandBufferRing;
+        Vector<PendingCompletion> m_PendingCompletions;
+
+        // Transfer lane
+        alignas(CacheLineSize) vk::UniqueSemaphore m_TransferSemaphore;
+        std::uint64_t m_NextTransferTimelineValue = 1;
+        std::deque<UploadInfo> m_QueuedTransferLaneUploads;
+
+        StagingBufferPool m_TransferStagingBufferPool;
+        CommandBufferRing<FrameResourceCount> m_TransferCommandBufferRing;
+        Vector<AllocationHold> m_AllocationHolds;
+
+        // Cross lane values
+        alignas(CacheLineSize) std::atomic_uint64_t m_LastGraphicsTimelineValue = 0;
+        alignas(CacheLineSize) std::atomic_uint64_t m_LastTransferTimelineValue = 0;
+
+        alignas(CacheLineSize) LockingVector<ImageQueueTransfer> m_TransferToGraphicsImageQueue;
+        LockingVector<BufferQueueTransfer> m_TransferToGraphicsBufferQueue;
     };
 }
