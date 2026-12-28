@@ -26,33 +26,41 @@ namespace YT
         m_CachedSize = rhs.m_CachedSize;
         m_ImageIndex = rhs.m_ImageIndex;
         m_CachedIsLoaded = rhs.m_CachedIsLoaded;
+        m_CachedHasLoadFailed = rhs.m_CachedHasLoadFailed;
 
         rhs.m_Handle = {};
         rhs.m_CachedSize = {};
         rhs.m_ImageIndex = std::numeric_limits<std::uint32_t>::max();
         rhs.m_CachedIsLoaded = false;
+        rhs.m_CachedHasLoadFailed = false;
     }
 
     ImageReference & ImageReference::operator=(ImageReference && rhs) noexcept
     {
+        if (this == &rhs)
+        {
+            return *this;
+        }
+
+        Release();
+
         m_Handle = rhs.m_Handle;
         m_CachedSize = rhs.m_CachedSize;
         m_ImageIndex = rhs.m_ImageIndex;
         m_CachedIsLoaded = rhs.m_CachedIsLoaded;
+        m_CachedHasLoadFailed = rhs.m_CachedHasLoadFailed;
 
         rhs.m_Handle = {};
         rhs.m_CachedSize = {};
         rhs.m_ImageIndex = std::numeric_limits<std::uint32_t>::max();
         rhs.m_CachedIsLoaded = false;
+        rhs.m_CachedHasLoadFailed = false;
         return *this;
     }
 
     ImageReference::~ImageReference() noexcept
     {
-        if (g_RenderManager && m_ImageIndex != std::numeric_limits<std::uint32_t>::max())
-        {
-            g_RenderManager->RetireImage(m_Handle);
-        }
+        Release();
     }
 
     MaybeInvalid<ImageHandle> ImageReference::GetHandle() const noexcept
@@ -92,20 +100,44 @@ namespace YT
         return false;
     }
 
+    bool ImageReference::HasLoadFailed() const noexcept
+    {
+        if (m_CachedHasLoadFailed)
+        {
+            return true;
+        }
+
+        if (g_RenderManager->HasImageLoadFailed(m_Handle))
+        {
+            m_CachedHasLoadFailed = true;
+            return true;
+        }
+
+        return false;
+    }
+
     ImageReference::operator bool() const noexcept
     {
         return m_ImageIndex != std::numeric_limits<std::uint32_t>::max();
     }
 
-    void ImageReference::Release()
+    void ImageReference::Release() noexcept
     {
-        if (m_ImageIndex != std::numeric_limits<std::uint32_t>::max())
+        if (m_ImageIndex == std::numeric_limits<std::uint32_t>::max())
+        {
+            return;
+        }
+
+        if (g_RenderManager)
         {
             g_RenderManager->RetireImage(m_Handle);
-            m_Handle = {};
-            m_CachedSize = {};
-            m_ImageIndex = std::numeric_limits<std::uint32_t>::max();
         }
+
+        m_Handle = {};
+        m_ImageIndex = std::numeric_limits<std::uint32_t>::max();
+        m_CachedSize = {};
+        m_CachedIsLoaded = false;
+        m_CachedHasLoadFailed = false;
     }
 
 }

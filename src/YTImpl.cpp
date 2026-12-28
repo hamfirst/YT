@@ -4,6 +4,7 @@ import std;
 
 import :Init;
 import :RenderManager;
+import :ImageLoad;
 
 namespace YT
 {
@@ -16,6 +17,25 @@ namespace YT
     {
         return g_RenderManager->RegisterPSO(create_info);
     }
+    
+
+    MaybeInvalid<ImageReference> LoadImageFromFile(const char * filename) noexcept
+    {
+        ImageReference image_reference = g_RenderManager->CreateImage();
+        g_RenderManager->PushEndOfFrameSyncCoro(LoadImageFromFile(image_reference.GetHandle(), filename, false, {}));
+        return image_reference;
+    }
+
+    MaybeInvalid<ImageReference> LoadImageFromFileAsync(const char * filename) noexcept
+    {
+        ImageReference image_reference = g_RenderManager->CreateImage();
+        RunCoro(LoadImageFromFile(image_reference.GetHandle(), filename, true,
+            g_RenderManager->CreateBlockGuard(image_reference.GetHandle(), GPUQueueType::Graphics)));
+        return image_reference;
+    }
+
+    MaybeInvalid<ImageReference> CreateImageFromNativeHandle(
+        void * native_handle, std::uint32_t width, std::uint32_t height) noexcept;
 
     double GetApplicationTime() noexcept
     {

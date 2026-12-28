@@ -68,15 +68,7 @@ namespace YT
             return *this;
         }
 
-        if (m_Data != nullptr)
-        {
-            munmap(m_Data, m_Size);
-        }
-
-        if (m_FD >= 0)
-        {
-            close(m_FD);
-        }
+        Release();
 
         m_FD = rhs.m_FD;
         m_Data = rhs.m_Data;
@@ -89,15 +81,7 @@ namespace YT
 
     MappedFile::~MappedFile() noexcept
     {
-        if (m_Data != nullptr)
-        {
-            munmap(m_Data, m_Size);
-        }
-
-        if (m_FD >= 0)
-        {
-            close(m_FD);
-        }
+        Release();
     }
 
     [[nodiscard]] MaybeInvalid<Span<const std::byte>> MappedFile::GetData() const noexcept
@@ -108,6 +92,31 @@ namespace YT
     MaybeInvalid<StringView> MappedFile::AsStringView() const noexcept
     {
         return { static_cast<char *>(m_Data), m_Size };
+    }
+
+    bool MappedFile::IsValid() const noexcept
+    {
+        return m_Data != nullptr;
+    }
+
+    MappedFile::operator bool() const noexcept
+    {
+        return IsValid();
+    }
+
+    void MappedFile::Release() noexcept
+    {
+        if (m_Data != nullptr)
+        {
+            munmap(m_Data, m_Size);
+            m_Data = nullptr;
+        }
+
+        if (m_FD >= 0)
+        {
+            close(m_FD);
+            m_FD = -1;
+        }
     }
 
     bool FileMapper::CreateFileMapper() noexcept

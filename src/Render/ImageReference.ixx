@@ -28,10 +28,11 @@ namespace YT
         [[nodiscard]] MaybeInvalid<std::uint32_t> GetImageIndex() const noexcept;
 
         [[nodiscard]] bool IsLoaded() const noexcept;
+        [[nodiscard]] bool HasLoadFailed() const noexcept;
 
         [[nodiscard]] operator bool() const noexcept;
 
-        void Release();
+        void Release() noexcept;
 
     private:
 
@@ -40,5 +41,6 @@ namespace YT
         std::uint32_t m_ImageIndex = std::numeric_limits<std::uint32_t>::max();
         mutable Optional<ImageSize> m_CachedSize;
         mutable bool m_CachedIsLoaded = false;
+        mutable bool m_CachedHasLoadFailed = false;
     };
 }

@@ -1,6 +1,7 @@
 cmake_minimum_required(VERSION 4.3.1)
 
 set(CMAKE_CXX_STANDARD 26)
+set(CMAKE_LINKER_TYPE LLD)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_SCAN_FOR_MODULES ON)
@@ -166,6 +167,8 @@ set(YT_MODULE_SOURCES
         src/Render/StagingBufferAllocationImpl.cpp
         src/Render/StagingBufferPool.ixx
         src/Render/StaticBuffer.ixx
+        src/Render/StaticBufferReference.ixx
+        src/Render/StaticBufferReferenceImpl.cpp
         src/Render/TransientBuffer.ixx
         src/Render/TransferManager.ixx
         src/Render/TransferManagerImpl.cpp

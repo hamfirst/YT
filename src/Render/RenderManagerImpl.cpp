@@ -144,6 +144,8 @@ namespace YT
 
     RenderManager::~RenderManager()
     {
+        ProcessEndOfFrameSyncs();
+
         if (m_Device.get())
         {
             m_Device->waitIdle();
@@ -587,6 +589,8 @@ namespace YT
 
     void RenderManager::CreateFrameResources()
     {
+        m_EndOfFrameSyncCounter = MakeUnique<CoroCounter>();
+
         // create per-frame buffers
         vk::CommandBufferAllocateInfo allocate_info;
         allocate_info.commandPool = m_CommandPool.get();
@@ -665,6 +669,7 @@ namespace YT
         }
 
         ProcessImageRetireRequests();
+        ProcessStaticBufferRetireRequests();
 
         GPUTimePoint time_point;
         time_point.SetQueueTimelineValue(GPUQueueType::Graphics, current_graphics_semaphore_value);
@@ -803,6 +808,7 @@ namespace YT
             buffer->End();
         }
 
+        ProcessEndOfFrameSyncs();
         ProcessPendingImageDescriptors();
 
         TransferManagerResult transfer_manager_result =
@@ -968,6 +974,16 @@ namespace YT
         for (const ImageHandle & image_handle : m_BlockedImageDestroys)
         {
             m_ImageTable.ReleaseHandle(image_handle);
+        }
+
+        for (const StaticBufferHandle & buffer_handle : m_StaticBufferDestroyQueue)
+        {
+            m_StaticBufferTable.ReleaseHandle(buffer_handle);
+        }
+
+        for (const StaticBufferHandle & buffer_handle : m_BlockedStaticBufferDestroys)
+        {
+            m_StaticBufferTable.ReleaseHandle(buffer_handle);
         }
 
         Set<PresentTracker *> completed_trackers;
@@ -1223,12 +1239,20 @@ namespace YT
         return ImageReference{ image_handle, image_index };
     }
 
-    bool RenderManager::SetImagePixels(ImageHandle image_handle, OpaqueBuffer && buffer, std::uint32_t width,
-        std::uint32_t height, ImageFormat format)
+    GPUQueueBlockGuard RenderManager::CreateBlockGuard(ImageHandle image_handle, GPUQueueType type) noexcept
     {
-        const bool size_matches = buffer.GetData().size() == width * height * GetBytesPerPixel(format);
-        contract_assert(size_matches && "Image buffer not providing the correct number of bytes");
-        if (!size_matches)
+        if (ImageBuffer * image_buffer = m_ImageTable.ResolveHandle(image_handle))
+        {
+            return image_buffer->GetUsageRecord().CreateBlockGuard(type);
+        }
+
+        return {};
+    }
+
+    bool RenderManager::SetImagePixels(ImageHandle image_handle, OpaqueBuffer && buffer, std::uint32_t width,
+                                       std::uint32_t height, ImageFormat format)
+    {
+        if (!ValidateImageTransferSize(buffer.GetDataSize(), width, height, format))
         {
             return false;
         }
@@ -1251,6 +1275,166 @@ namespace YT
             return true;
         }
         return false;
+    }
+
+    bool RenderManager::SetImagePixelsAsync(ImageHandle image_handle, GPUQueueBlockGuard && block_guard,
+        OpaqueBuffer &&buffer, std::uint32_t width, std::uint32_t height, ImageFormat format)
+    {
+        if (!ValidateImageTransferSize(buffer.GetDataSize(), width, height, format))
+        {
+            return false;
+        }
+
+        if (ImageBuffer * image_buffer = m_ImageTable.ResolveHandle(image_handle))
+        {
+            image_buffer->CreateImageResources(width, height, format);
+
+            m_PendingDescriptorWrites.Emplace(image_handle);
+
+            m_TransferManager->RequestAsyncTransfer(
+                std::move(block_guard),
+                ImageTransferRequest
+                {
+                    .m_TargetImage = image_buffer,
+                    .m_SrcBuffer = std::move(buffer),
+                    .m_DestX = 0,
+                    .m_DestY = 0,
+                    .m_SrcWidth = width,
+                    .m_SrcHeight = height,
+                });
+
+            return true;
+        }
+        return false;
+    }
+
+    MaybeInvalid<StaticBufferReference> RenderManager::CreateStaticBuffer(
+        std::uint64_t buffer_size, StaticBufferType buffer_type) noexcept
+    {
+        contract_assert(buffer_size > 0 && "Static buffers must have a non-zero size");
+
+        StaticBuffer * static_buffer = nullptr;
+        BlockTableHandle handle = m_StaticBufferTable.AllocateHandleAndGetPointer(
+            &static_buffer, m_Device, m_Allocator, buffer_size, buffer_type);
+
+        if (!handle)
+        {
+            FatalPrint("Failed to allocate static buffer slot");
+        }
+
+        return StaticBufferReference{ MakeCustomBlockTableHandle<StaticBufferHandle>(handle) };
+    }
+
+    MaybeInvalid<StaticBufferReference> RenderManager::CreateStaticBufferFromData(
+        OpaqueBuffer && data, StaticBufferType buffer_type) noexcept
+    {
+        StaticBufferReference buffer_reference = CreateStaticBuffer(data.GetDataSize(), buffer_type);
+        if (!SetStaticBufferData(buffer_reference.GetHandle(), std::move(data)))
+        {
+            return {};
+        }
+
+        return buffer_reference;
+    }
+
+    MaybeInvalid<StaticBufferReference> RenderManager::CreateStaticBufferFromDataAsync(
+        OpaqueBuffer && data, StaticBufferType buffer_type) noexcept
+    {
+        StaticBufferReference buffer_reference = CreateStaticBuffer(data.GetDataSize(), buffer_type);
+        GPUQueueBlockGuard block_guard = CreateBlockGuard(buffer_reference.GetHandle(), GPUQueueType::Graphics);
+        if (!SetStaticBufferDataAsync(buffer_reference.GetHandle(), std::move(block_guard), std::move(data)))
+        {
+            return {};
+        }
+
+        return buffer_reference;
+    }
+
+    GPUQueueBlockGuard RenderManager::CreateBlockGuard(StaticBufferHandle buffer_handle, GPUQueueType type) noexcept
+    {
+        if (StaticBuffer * static_buffer = m_StaticBufferTable.ResolveHandle(buffer_handle))
+        {
+            return static_buffer->GetUsageRecord().CreateBlockGuard(type);
+        }
+
+        return {};
+    }
+
+    bool RenderManager::SetStaticBufferData(StaticBufferHandle buffer_handle, OpaqueBuffer && data) noexcept
+    {
+        if (StaticBuffer * static_buffer = m_StaticBufferTable.ResolveHandle(buffer_handle))
+        {
+            const std::uint64_t data_size = data.GetDataSize();
+            const bool size_fits = data_size > 0 && data_size <= static_buffer->GetBufferSize();
+            contract_assert(size_fits && "Static buffer data does not fit in the buffer");
+            if (!size_fits)
+            {
+                return false;
+            }
+
+            m_TransferManager->RequestImmediateTransfer(BufferTransferRequest{
+                .m_TargetBuffer = static_buffer,
+                .m_SrcBuffer = std::move(data),
+                .m_DestBufferOffset = 0,
+                .m_Size = data_size,
+            });
+
+            return true;
+        }
+        return false;
+    }
+
+    bool RenderManager::SetStaticBufferDataAsync(StaticBufferHandle buffer_handle,
+        GPUQueueBlockGuard && block_guard, OpaqueBuffer && data) noexcept
+    {
+        if (StaticBuffer * static_buffer = m_StaticBufferTable.ResolveHandle(buffer_handle))
+        {
+            const std::uint64_t data_size = data.GetDataSize();
+            const bool size_fits = data_size > 0 && data_size <= static_buffer->GetBufferSize();
+            contract_assert(size_fits && "Static buffer data does not fit in the buffer");
+            if (!size_fits)
+            {
+                return false;
+            }
+
+            m_TransferManager->RequestAsyncTransfer(
+                std::move(block_guard),
+                BufferTransferRequest
+                {
+                    .m_TargetBuffer = static_buffer,
+                    .m_SrcBuffer = std::move(data),
+                    .m_DestBufferOffset = 0,
+                    .m_Size = data_size,
+                });
+
+            return true;
+        }
+        return false;
+    }
+
+    void RenderManager::RetireStaticBuffer(StaticBufferHandle handle) noexcept
+    {
+        if (!m_StaticBufferTable.UniquifyHandle(handle))
+        {
+            return;
+        }
+
+        const std::scoped_lock lock(m_StaticBufferDestroyMutex);
+        m_StaticBufferDestroyQueue.emplace_back(handle);
+    }
+
+    bool RenderManager::IsStaticBufferLoaded(StaticBufferHandle handle) const noexcept
+    {
+        if (const StaticBuffer * static_buffer = m_StaticBufferTable.ResolveHandle(handle))
+        {
+            return !static_buffer->GetUsageRecord().IsAnyQueueBlocked();
+        }
+        return false;
+    }
+
+    TransferManager & RenderManager::GetTransferManager() noexcept
+    {
+        return *m_TransferManager.get();
     }
 
     void RenderManager::FinalizeDeferredImageLoad() noexcept
@@ -1284,6 +1468,18 @@ namespace YT
         return {};
     }
 
+    bool RenderManager::ValidateImageTransferSize(std::uint64_t data_size, std::uint32_t width, std::uint32_t height,
+        ImageFormat format) const noexcept
+    {
+        const bool size_matches = (data_size == width * height * GetBytesPerPixel(format));
+        contract_assert(size_matches && "Image buffer not providing the correct number of bytes");
+        if (!size_matches)
+        {
+            return false;
+        }
+        return true;
+    }
+
     void RenderManager::SetImageSize(ImageHandle handle, ImageSize new_size) noexcept
     {
         if (ImageBuffer * image = m_ImageTable.ResolveHandle(handle))
@@ -1304,6 +1500,27 @@ namespace YT
             return true;
         }
         return false;
+    }
+
+    bool RenderManager::HasImageLoadFailed(ImageHandle handle) const noexcept
+    {
+        if (const ImageBuffer * image = m_ImageTable.ResolveHandle(handle))
+        {
+            if (image->HasImageFailedLoad())
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void RenderManager::SetImageLoadingFailed(ImageHandle handle) noexcept
+    {
+        if (ImageBuffer * image = m_ImageTable.ResolveHandle(handle))
+        {
+            image->SetImageLoadingFailed();
+            m_PendingDescriptorWrites.Emplace(handle);
+        }
     }
 
     void RenderManager::RegisterRenderGlobals()
@@ -1992,6 +2209,13 @@ namespace YT
     void RenderManager::ProcessPendingImageDescriptors() noexcept
     {
         Vector<ImageHandle> image_handles = m_PendingDescriptorWrites.Drain();
+        if (image_handles.empty())
+        {
+            return;
+        }
+
+        const ImageBuffer * fallback_image = m_ImageTable.ResolveHandle(m_WhiteImage.GetHandle());
+        contract_assert(fallback_image != nullptr && fallback_image->GetImageView());
 
         Vector<vk::DescriptorImageInfo> image_infos;
         image_infos.reserve(image_handles.size());
@@ -2000,12 +2224,14 @@ namespace YT
 
         for (auto image_handle : image_handles)
         {
-            if (ImageBuffer * image_buffer = m_ImageTable.ResolveHandle(image_handle))
+            if (const ImageBuffer * image_buffer = m_ImageTable.ResolveHandle(image_handle))
             {
+                const ImageBuffer * source_image = image_buffer->GetImageView() ? image_buffer : fallback_image;
+
                 vk::DescriptorImageInfo & image_info = image_infos.emplace_back();
                 image_info.setImageLayout(vk::ImageLayout::eShaderReadOnlyOptimal);
-                image_info.setImageView(image_buffer->GetImageView());
-                image_info.setSampler(image_buffer->GetSampler());
+                image_info.setImageView(source_image->GetImageView());
+                image_info.setSampler(source_image->GetSampler());
 
                 vk::WriteDescriptorSet & write_set = write_sets.emplace_back();
                 write_set.setDstSet(m_ImageDescriptorSet.get());
@@ -2119,6 +2345,68 @@ namespace YT
         {
             FatalPrint("Failed to process deferred deletes unknown exception");
         }
+    }
+
+    void RenderManager::ProcessEndOfFrameSyncs() noexcept
+    {
+        UniquePtr<CoroCounter> end_of_frame_sync_counter = MakeUnique<CoroCounter>();
+
+        {
+            std::scoped_lock lock(m_EndOfFrameSyncMutex);
+            m_EndOfFrameSyncCounter.swap(end_of_frame_sync_counter);
+        }
+
+        end_of_frame_sync_counter->WaitForCompletion();
+    }
+
+    void RenderManager::ProcessStaticBufferRetireRequests() noexcept
+    {
+        std::erase_if(m_BlockedStaticBufferDestroys, [&](const StaticBufferHandle & handle)
+        {
+            StaticBuffer * static_buffer = m_StaticBufferTable.ResolveHandle(handle);
+            if (!static_buffer)
+            {
+                return true;
+            }
+
+            if (static_buffer->GetUsageRecord().IsAnyQueueBlocked())
+            {
+                return false;
+            }
+
+            GPUTimePoint release_time_point = static_buffer->GetUsageRecord().Snapshot().Max(
+                GPUTimePoint::GraphicsOnlyTimePoint(GPendingFrameTimelineValue));
+            PushDeferredDeleteCallback(release_time_point, [this, handle]
+            {
+                m_StaticBufferTable.ReleaseHandle(handle);
+            });
+            return true;
+        });
+
+        const std::scoped_lock lock(m_StaticBufferDestroyMutex);
+        for (const StaticBufferHandle & handle : m_StaticBufferDestroyQueue)
+        {
+            StaticBuffer * static_buffer = m_StaticBufferTable.ResolveHandle(handle);
+            if (!static_buffer)
+            {
+                continue;
+            }
+
+            if (static_buffer->GetUsageRecord().IsAnyQueueBlocked())
+            {
+                m_BlockedStaticBufferDestroys.emplace_back(handle);
+                continue;
+            }
+
+            GPUTimePoint release_time_point = static_buffer->GetUsageRecord().Snapshot().Max(
+                GPUTimePoint::GraphicsOnlyTimePoint(GPendingFrameTimelineValue));
+            PushDeferredDeleteCallback(release_time_point, [this, handle]
+            {
+                m_StaticBufferTable.ReleaseHandle(handle);
+            });
+        }
+
+        m_StaticBufferDestroyQueue.clear();
     }
 
     std::uint64_t RenderManager::AllocateTimelineSemaphoreValue() noexcept

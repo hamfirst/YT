@@ -165,7 +165,7 @@ namespace YT
     {
         contract_assert(block_guard.IsValid() && block_guard.GetQueueType() == GPUQueueType::Graphics &&
             block_guard.MatchesRecord(request.m_TargetImage->GetUsageRecord()));
-        if (!CopyMeritsAsync(request.m_SrcBuffer.GetData().size()))
+        if (!CopyMeritsAsync(request.m_SrcBuffer.GetDataSize()))
         {
             return PushUpload(GenericTransferRequest(std::forward<ImageTransferRequest>(request)),
                 m_PendingImmediateUploads, &block_guard, nullptr, m_GraphicsStagingBufferPool,m_LastGraphicsTimelineValue);
@@ -180,7 +180,7 @@ namespace YT
         contract_assert(block_guard.IsValid() && block_guard.GetQueueType() == GPUQueueType::Graphics &&
             block_guard.MatchesRecord(request.m_TargetBuffer->GetUsageRecord()));
 
-        if (!CopyMeritsAsync(request.m_SrcBuffer.GetData().size()))
+        if (!CopyMeritsAsync(request.m_SrcBuffer.GetDataSize()))
         {
             return PushUpload(GenericTransferRequest(std::forward<BufferTransferRequest>(request)),
                 m_PendingImmediateUploads, &block_guard, nullptr, m_GraphicsStagingBufferPool,m_LastGraphicsTimelineValue);
@@ -530,10 +530,11 @@ namespace YT
         contract_assert(buffer != nullptr);
 
         StagingBufferAllocation allocation =
-            pool.AllocateStagingMemory(buffer->GetData().size(), last_timeline_value);
+            pool.AllocateStagingMemory(buffer->GetDataSize(), last_timeline_value);
 
         if (!allocation)
         {
+            FatalPrint("staging allocation failed");
             return false;
         }
 

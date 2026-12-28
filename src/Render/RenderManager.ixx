@@ -16,6 +16,9 @@ import :TransientBuffer;
 import :StagingBuffer;
 import :ImageBuffer;
 import :ImageReference;
+import :StaticBuffer;
+import :StaticBufferReference;
+import :OpaqueBuffer;
 import :ShaderBuilder;
 import :BitAllocator;
 import :ObjectPool;
@@ -35,6 +38,8 @@ namespace YT
     using PSOTable = BlockTable<PSO>;
 
     using ImageTable = BlockTable<ImageBuffer>;
+
+    using StaticBufferTable = BlockTable<StaticBuffer>;
 
     class RenderManager final
     {
@@ -102,16 +107,42 @@ namespace YT
         [[nodiscard]] MaybeInvalid<ImageReference> CreateImageFromNativeHandle(
             std::uint64_t native_handle, std::uint32_t width, std::uint32_t height) noexcept;
 
+        [[nodiscard]] GPUQueueBlockGuard CreateBlockGuard(ImageHandle image_handle, GPUQueueType type) noexcept;
+
         [[nodiscard]] bool SetImagePixels(ImageHandle image_handle,
             OpaqueBuffer && buffer, std::uint32_t width, std::uint32_t height, ImageFormat format);
 
-        [[nodiscard]] TransferManager & GetTransferManager();
+        [[nodiscard]] bool SetImagePixelsAsync(ImageHandle image_handle, GPUQueueBlockGuard && block_guard,
+            OpaqueBuffer && buffer, std::uint32_t width, std::uint32_t height, ImageFormat format);
+
+        [[nodiscard]] TransferManager & GetTransferManager() noexcept;
 
         void FinalizeDeferredImageLoad() noexcept;
         void RetireImage(ImageHandle handle) noexcept;
         [[nodiscard]] Optional<ImageSize> GetImageSize(ImageHandle handle) const noexcept;
+        [[nodiscard]] bool ValidateImageTransferSize(std::uint64_t data_size,
+            std::uint32_t width, std::uint32_t height, ImageFormat format) const noexcept;
+
         void SetImageSize(ImageHandle handle, ImageSize new_size) noexcept;
         [[nodiscard]] bool IsImageLoaded(ImageHandle handle) const noexcept;
+        [[nodiscard]] bool HasImageLoadFailed(ImageHandle handle) const noexcept;
+        void SetImageLoadingFailed(ImageHandle handle) noexcept;
+
+        [[nodiscard]] MaybeInvalid<StaticBufferReference> CreateStaticBuffer(
+            std::uint64_t buffer_size, StaticBufferType buffer_type) noexcept;
+        [[nodiscard]] MaybeInvalid<StaticBufferReference> CreateStaticBufferFromData(
+            OpaqueBuffer && data, StaticBufferType buffer_type) noexcept;
+        [[nodiscard]] MaybeInvalid<StaticBufferReference> CreateStaticBufferFromDataAsync(
+            OpaqueBuffer && data, StaticBufferType buffer_type) noexcept;
+
+        [[nodiscard]] GPUQueueBlockGuard CreateBlockGuard(StaticBufferHandle buffer_handle, GPUQueueType type) noexcept;
+
+        [[nodiscard]] bool SetStaticBufferData(StaticBufferHandle buffer_handle, OpaqueBuffer && data) noexcept;
+        [[nodiscard]] bool SetStaticBufferDataAsync(StaticBufferHandle buffer_handle,
+            GPUQueueBlockGuard && block_guard, OpaqueBuffer && data) noexcept;
+
+        void RetireStaticBuffer(StaticBufferHandle handle) noexcept;
+        [[nodiscard]] bool IsStaticBufferLoaded(StaticBufferHandle handle) const noexcept;
 
         [[nodiscard]] MaybeInvalid<const ImageReference &> GetWhiteImageReference() const noexcept { return m_WhiteImage; }
         [[nodiscard]] MaybeInvalid<const ImageReference &> GetBlackImageReference() const noexcept { return m_BlackImage; }
@@ -121,6 +152,13 @@ namespace YT
         static void InitImageGenerationReadyGate() noexcept;
         static void CleanupImageGenerationReadyGate() noexcept;
         static CoroGate & GetImageGenerationReadyGate() noexcept;
+
+        template <ThreadContextType ThreadType>
+        void PushEndOfFrameSyncCoro(Coro<void, ThreadType> && coro) noexcept
+        {
+            std::scoped_lock lock(m_EndOfFrameSyncMutex);
+            m_EndOfFrameSyncCounter->PushJob(std::forward<Coro<void, ThreadType>>(coro));
+        }
 
         template <typename Callback>
         void PushDeferredDeleteCallback(const GPUTimePoint & timeline_values, Callback && callback)
@@ -203,7 +241,9 @@ namespace YT
 
         void ProcessPendingImageDescriptors() noexcept;
         void ProcessImageRetireRequests() noexcept;
+        void ProcessStaticBufferRetireRequests() noexcept;
         void ProcessDeferredDeletes(const GPUTimePoint & time_point) noexcept;
+        void ProcessEndOfFrameSyncs() noexcept;
 
         std::uint64_t AllocateTimelineSemaphoreValue() noexcept;
 
@@ -269,6 +309,16 @@ namespace YT
         Vector<ImageHandle> m_ImageDestroyQueue;
         Vector<ImageHandle> m_BlockedImageDestroys;
         LockingVector<ImageHandle> m_PendingDescriptorWrites;
+
+        // Static buffers
+        StaticBufferTable m_StaticBufferTable;
+
+        Mutex m_StaticBufferDestroyMutex;
+        Vector<StaticBufferHandle> m_StaticBufferDestroyQueue;
+        Vector<StaticBufferHandle> m_BlockedStaticBufferDestroys;
+
+        Mutex m_EndOfFrameSyncMutex;
+        UniquePtr<CoroCounter> m_EndOfFrameSyncCounter;
 
         // Frame resources
         struct FrameResource

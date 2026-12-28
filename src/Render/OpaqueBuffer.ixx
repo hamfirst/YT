@@ -64,6 +64,11 @@ namespace YT
             return m_DataSpan;
         }
 
+        [[nodiscard]] std::size_t GetDataSize() const noexcept
+        {
+            return m_DataSpan.size();
+        }
+
         [[nodiscard]] bool IsValid() const noexcept
         {
             return m_ObjPtr != nullptr;

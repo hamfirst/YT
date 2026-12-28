@@ -6,7 +6,8 @@ import YT;
 using namespace YT;
 
 
-DeferredImageLoad TestDeferredImage("../assets/cs-black-000.png");
+//DeferredImageLoad TestDeferredImage("../assets/cs-black-000.png");
+ImageReference TestDeferredImage;
 
 
 class TestWidget : public Widget<TestWidget>
@@ -47,12 +48,14 @@ int main()
         return static_cast<int>(std::errc::no_such_device);   // ENODEV
     }
 
+    TestDeferredImage = LoadImageFromFileAsync("../assets/cs-black-000.png");
+
     CoroCounter counter;
     counter.PushJob(TestCoroutineDoNothing());
     counter.WaitForCompletion();
 
     Vector<WindowRef> windows;
-    for (int i = 0; i < 3; ++i)
+    for (int i = 0; i < 1; ++i)
     {
         WindowInitInfo window_init_info;
         if (WindowRef window_ref = CreateWindow_GetRef(window_init_info))

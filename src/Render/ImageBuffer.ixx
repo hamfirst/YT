@@ -293,7 +293,7 @@ namespace YT
         [[nodiscard]] Optional<ImageSize> GetImageSize() const noexcept
         {
             std::uint64_t image_size_bits = m_SizeBits.load(std::memory_order_relaxed);
-            if (image_size_bits == 0 || image_size_bits == ImageLoadFailureSentinel)
+            if (image_size_bits == 0)
             {
                 return {};
             }
@@ -301,9 +301,19 @@ namespace YT
             return std::bit_cast<ImageSize>(image_size_bits);
         }
 
+        [[nodiscard]] bool HasImageFailedLoad() const noexcept
+        {
+            return m_LoadingFailed.load(std::memory_order_relaxed);
+        }
+
         void SetImageSize(ImageSize new_size) noexcept
         {
             m_SizeBits.store(std::bit_cast<std::uint64_t>(new_size), std::memory_order_relaxed);
+        }
+
+        void SetImageLoadingFailed() noexcept
+        {
+            m_LoadingFailed.store(true, std::memory_order_relaxed);
         }
 
         [[nodiscard]] ImageFormat GetFormat() const noexcept
@@ -350,9 +360,8 @@ namespace YT
         vma::UniqueAllocation m_Allocation;
         vk::UniqueSampler m_Sampler;
 
-        static constexpr std::uint64_t ImageLoadFailureSentinel = std::numeric_limits<std::uint64_t>::max();
-
         std::atomic_uint64_t m_SizeBits = 0;
+        std::atomic_bool m_LoadingFailed = false;
         std::uint32_t m_DescriptorIndex = std::numeric_limits<uint32_t>::max();
 
         ImageFormat m_Format = ImageFormat::Unknown;

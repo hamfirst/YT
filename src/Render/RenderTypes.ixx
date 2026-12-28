@@ -146,6 +146,11 @@ namespace YT
 
     export constexpr ImageHandle InvalidImageHandle = MakeCustomBlockTableHandle<ImageHandle>(InvalidBlockTableHandle);
 
+    export struct StaticBufferHandle : public BlockTableHandle { };
+
+    export constexpr StaticBufferHandle InvalidStaticBufferHandle =
+        MakeCustomBlockTableHandle<StaticBufferHandle>(InvalidBlockTableHandle);
+
     export struct BufferType
     {
         std::uint32_t m_ElementSize = 0;

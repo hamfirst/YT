@@ -20,7 +20,6 @@ export import :Drawer;
 export import :RenderTypes;
 export import :RenderReflect;
 export import :ImageReference;
-export import :ImageLoad;
 export import :DeferredImageLoad;
 export import :WindowTypes;
 export import :FileMapper;
@@ -50,7 +49,7 @@ namespace YT
     export [[nodiscard]] MaybeInvalid<PSOHandle> CreatePSO(const PSOCreateInfo & create_info) noexcept;
 
     export [[nodiscard]] MaybeInvalid<ImageReference> LoadImageFromFile(const char * filename) noexcept;
-    export [[nodiscard]] MaybeInvalid<ImageReference> LoadImageFromData(const Span<std::byte>& image_data) noexcept;
+    export [[nodiscard]] MaybeInvalid<ImageReference> LoadImageFromFileAsync(const char * filename) noexcept;
     export [[nodiscard]] MaybeInvalid<ImageReference> CreateImageFromNativeHandle(
         void * native_handle, std::uint32_t width, std::uint32_t height) noexcept;
 

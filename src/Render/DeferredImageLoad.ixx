@@ -5,7 +5,6 @@ import std;
 
 import :Types;
 import :ImageReference;
-import :ImageLoad;
 import :Coroutine;
 import :FileMapper;
 

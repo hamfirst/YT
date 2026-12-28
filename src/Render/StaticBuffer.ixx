@@ -50,14 +50,14 @@ namespace YT
             }
 
             vma::AllocationCreateInfo allocation_create_info;
-            allocation_create_info.usage = vma::MemoryUsage::eGpuOnly;
+            allocation_create_info.usage = vma::MemoryUsage::eAutoPreferDevice;
 
             auto [allocation, buffer] =
                 allocator->createBufferUnique(buffer_create_info, allocation_create_info);
 
             if (!buffer || !allocation)
             {
-                throw Exception("Could not create image");
+                throw Exception("Could not create static buffer");
             }
 
             m_Buffer = std::move(buffer);

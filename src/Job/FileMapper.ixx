@@ -30,6 +30,11 @@ namespace YT
 
         [[nodiscard]] MaybeInvalid<StringView> AsStringView() const noexcept;
 
+        [[nodiscard]] bool IsValid() const noexcept;
+        [[nodiscard]] operator bool() const noexcept;
+
+        void Release() noexcept;
+
     private:
 
         int m_FD = -1;
