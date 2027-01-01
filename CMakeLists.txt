@@ -134,6 +134,7 @@ set(YT_MODULE_SOURCES
         src/Queues/MultiProducerSingleConsumer.ixx
         src/Queues/SingleProducerMultiConsumer.ixx
         src/Queues/SingleProducerSingleConsumer.ixx
+        src/Queues/TimelineQueue.ixx
         src/Queues/WaitableQueue.ixx
         src/Queues/WakeSignal.ixx
 
@@ -142,6 +143,9 @@ set(YT_MODULE_SOURCES
         src/Render/DeferredImageLoad.ixx
         src/Render/DeferredImageLoadImpl.cpp
         src/Render/DeferredImageLoadInternal.ixx
+        src/Render/DeferredQuadShader.ixx
+        src/Render/DeferredQuadShaderImpl.cpp
+        src/Render/DeferredQuadShaderInternal.ixx
         src/Render/ImageDecode.ixx
         src/Render/ImageLoad.ixx
         src/Render/ImageLoad.cpp
@@ -150,9 +154,12 @@ set(YT_MODULE_SOURCES
         src/Render/ImageBuffer.ixx
         src/Render/ImageReference.ixx
         src/Render/ImageReferenceImpl.cpp
+        src/Render/InterruptThread.ixx
         src/Render/OpaqueBuffer.ixx
         src/Render/QuadRender.ixx
         src/Render/QuadRenderImpl.cpp
+        src/Render/QuadShaderSource.ixx
+        src/Render/RateLimiter.ixx
         src/Render/RenderManager.ixx
         src/Render/RenderManagerImpl.cpp
         src/Render/RenderReflect.ixx
@@ -170,6 +177,10 @@ set(YT_MODULE_SOURCES
         src/Render/StaticBufferReference.ixx
         src/Render/StaticBufferReferenceImpl.cpp
         src/Render/TransientBuffer.ixx
+        src/Render/TransferWork.ixx
+        src/Render/TransferWorkImpl.cpp
+        src/Render/TransferHandoff.ixx
+        src/Render/TransferHandoffImpl.cpp
         src/Render/TransferManager.ixx
         src/Render/TransferManagerImpl.cpp
 
@@ -329,9 +340,12 @@ set(YT_TEST_MODULES
         tests/MultiProducerMultiConsumerTests.cpp
         tests/MultiProducerSingleConsumerTests.cpp
         tests/ObjectPoolTests.cpp
+        tests/RateLimiterTests.cpp
         tests/ShelfAllocator2DTests.cpp
         tests/SingleProducerMultiConsumerTests.cpp
         tests/SingleProducerSingleConsumerTests.cpp
+        tests/TimelineQueueTests.cpp
+        tests/TransferHandoffTests.cpp
         tests/WidgetTests.cpp
         tests/WorkerTests.cpp
 )

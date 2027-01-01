@@ -90,8 +90,8 @@ namespace YT
             ~LockGuard()
             {
                 contract_assert(m_Vector.m_IsLocked);
-                m_Vector.m_Mutex.unlock();
                 m_Vector.m_IsLocked = false;
+                m_Vector.m_Mutex.unlock();
             }
 
             const LockingVector & m_Vector;

@@ -46,7 +46,7 @@ namespace YT
         {
             std::uint32_t seen = m_WakeWord.load(std::memory_order_acquire);
             contract_assert((seen & SleepBit) == 0);
-            if (!predicate() || (seen & ShutdownBit))
+            if (predicate() || (seen & ShutdownBit))
             {
                 return;
             }

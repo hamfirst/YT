@@ -16,6 +16,7 @@ import :DeferredFontLoad;
 import :DeferredFontLoadInternal;
 import :DeferredImageLoad;
 import :DeferredImageLoadInternal;
+import :DeferredQuadShaderInternal;
 
 namespace YT
 {
@@ -57,6 +58,7 @@ namespace YT
         }
 
         DeferredFontLoadInternal::Start();
+        DeferredQuadShaderInternal::Start();
 
         if (!WindowManager::CreateWindowManager(init_info))
         {

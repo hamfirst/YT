@@ -68,26 +68,31 @@ namespace YT
                 return nullptr;
             }
 
+            contract_assert(!m_HasAcquiredCommandBuffer);
+
             try
             {
                 contract_assert(completed_semaphore_value >= m_CommandPoolTimelineValue[m_CommandPoolIndex]);
                 m_Device.resetCommandPool(m_CommandPool[m_CommandPoolIndex].get());
-
-                vk::CommandBufferBeginInfo begin_info;
-                begin_info.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit;
-                m_CommandBuffers[m_CommandPoolIndex]->begin(begin_info);
             }
             catch (...)
             {
-                FatalPrint("Could not reset/begin command buffer");
+                FatalPrint("Could not reset command pool");
                 return nullptr;
             }
 
+            m_HasAcquiredCommandBuffer = true;
             return m_CommandBuffers[m_CommandPoolIndex].get();
         }
 
         void FinalizeSubmit(std::uint64_t timeline_value) noexcept
         {
+            if (!m_HasAcquiredCommandBuffer)
+            {
+                return;
+            }
+
+            m_HasAcquiredCommandBuffer = false;
             m_CommandPoolTimelineValue[m_CommandPoolIndex] = timeline_value;
             m_CommandPoolIndex++;
             if (m_CommandPoolIndex >= RingSize)
@@ -102,5 +107,6 @@ namespace YT
         std::array<vk::UniqueCommandBuffer, RingSize> m_CommandBuffers;
         std::array<std::uint64_t, RingSize>  m_CommandPoolTimelineValue = { 0 };
         std::size_t m_CommandPoolIndex = 0;
+        bool m_HasAcquiredCommandBuffer = false;
     };
 }

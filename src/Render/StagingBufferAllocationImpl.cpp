@@ -58,6 +58,11 @@ namespace YT
         return m_Offset;
     }
 
+    std::uint64_t StagingBufferAllocation::GetSize() const noexcept
+    {
+        return m_Data.size();
+    }
+
     bool StagingBufferAllocation::IsValid() const noexcept
     {
         return m_Buffer != nullptr;

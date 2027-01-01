@@ -21,6 +21,7 @@ export import :RenderTypes;
 export import :RenderReflect;
 export import :ImageReference;
 export import :DeferredImageLoad;
+export import :DeferredQuadShader;
 export import :WindowTypes;
 export import :FileMapper;
 export import :FontTypes;

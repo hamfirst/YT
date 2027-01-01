@@ -27,6 +27,7 @@ namespace YT
 
         [[nodiscard]] vk::Buffer GetBuffer() const noexcept;
         [[nodiscard]] std::uint64_t GetOffset() const noexcept;
+        [[nodiscard]] std::uint64_t GetSize() const noexcept;
 
         [[nodiscard]] bool IsValid() const noexcept;
         [[nodiscard]] explicit operator bool() const noexcept;

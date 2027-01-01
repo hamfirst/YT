@@ -6,29 +6,12 @@ import :RenderManager;
 import :RenderTypes;
 import :RenderReflect;
 import :QuadRender;
+import :QuadShaderSource;
+import :DeferredQuadShader;
+import :DeferredQuadShaderInternal;
 
 namespace YT
 {
-    constexpr char g_Quad_VS[] =
-    {
-#embed "../../shaders/Quad/Quad.qvert"
-    };
-
-    constexpr char g_QuadHeader_FS[] =
-    {
-#embed "../../shaders/Quad/Header.qfrag"
-    };
-
-    constexpr char g_QuadMain_FS[] =
-    {
-#embed "../../shaders/Quad/Main.qfrag"
-    };
-
-    constexpr char g_QuadFooter_FS[] =
-    {
-#embed "../../shaders/Quad/Footer.qfrag"
-    };
-
     bool QuadRender::CreateQuadRender(const ApplicationInitInfo & init_info) noexcept
     {
         try
@@ -53,14 +36,13 @@ namespace YT
         RegisterShaderType<QuadRenderData>();
         m_QuadBufferTypeId = RegisterShaderBufferStruct<QuadData>(64 * 1024);
 
-        constexpr StringView vertex_shader(g_Quad_VS, sizeof(g_Quad_VS));
-        if (!g_RenderManager->CompileShader(vertex_shader,
+        if (!g_RenderManager->CompileShader(QuadVertexShaderSource,
             ShaderType::Vertex, "QuadShader_VS", m_ConsecutiveVertexShaderBinary, "mainConsecutive"))
         {
             throw Exception("Failed to compile consecutive quad vertex shader code");
         }
 
-        if (!g_RenderManager->CompileShader(vertex_shader,
+        if (!g_RenderManager->CompileShader(QuadVertexShaderSource,
             ShaderType::Vertex, "QuadShader_VS", m_IndexedVertexShaderBinary, "mainIndexed"))
         {
             throw Exception("Failed to compile indexed quad vertex shader code");
@@ -87,23 +69,6 @@ namespace YT
         return m_IndexedPSOHandle;
     }
 
-    QuadRenderTypeId QuadRender::RegisterQuadShader(const StringView & function_name, const StringView & shader_code) noexcept
-    {
-        QuadRenderTypeId new_type_id
-        {
-            .m_QuadRenderTypeIndex = static_cast<int>(m_ShaderData.size()),
-        };
-
-        m_ShaderData.emplace_back(ShaderData
-        {
-            .m_FunctionName = String(function_name),
-            .m_ShaderCode = String(shader_code),
-        });
-
-        m_NeedsRecompile = true;
-        return new_type_id;
-    }
-
     void QuadRender::UpdateShader() noexcept
     {
         if (m_NeedsRecompile)
@@ -127,30 +92,10 @@ namespace YT
 
     bool QuadRender::Recompile() noexcept
     {
-        constexpr StringView header(g_QuadHeader_FS, sizeof(g_QuadHeader_FS));
-        constexpr StringView main(g_QuadMain_FS, sizeof(g_QuadMain_FS));
-        constexpr StringView footer(g_QuadFooter_FS, sizeof(g_QuadFooter_FS));
+        const Vector<DeferredQuadShader *> shaders = DeferredQuadShaderInternal::GetSortedShaders();
+        const String shader = ComposeQuadFragmentShader(shaders);
 
-        String shader(header);
-        for (const ShaderData & shader_data : m_ShaderData)
-        {
-            shader += shader_data.m_ShaderCode;
-            shader += "\n\n";
-        }
-
-        shader += main;
-
-        std::uint32_t quad_shader_id = 0;
-        for (const ShaderData & shader_data : m_ShaderData)
-        {
-            shader += Format("case {}: o_color = {}(global_data, quad_data); return;\n",
-                quad_shader_id, shader_data.m_FunctionName);
-            ++quad_shader_id;
-        }
-
-        shader += footer;
-
-        if (!m_ShaderData.empty())
+        if (!m_FragmentShaderBinary.empty())
         {
             g_RenderManager->UnregisterShader(reinterpret_cast<std::uint8_t*>(m_FragmentShaderBinary.data()));
         }

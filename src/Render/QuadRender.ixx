@@ -20,25 +20,16 @@ namespace YT
         [[nodiscard]] MaybeInvalid<PSOHandle> GetQuadConsecutivePSOHandle() const noexcept;
         [[nodiscard]] MaybeInvalid<PSOHandle> GetQuadIndexedPSOHandle() const noexcept;
 
-        QuadRenderTypeId RegisterQuadShader(const StringView & function_name, const StringView & shader_code) noexcept;
-
     private:
         void UpdateShader() noexcept;
         bool Recompile() noexcept;
 
     private:
 
-        struct ShaderData
-        {
-            String m_FunctionName;
-            String m_ShaderCode;
-        };
-
         BufferTypeId m_QuadBufferTypeId;
         PSOHandle m_ConsecutivePSOHandle;
         PSOHandle m_IndexedPSOHandle;
 
-        Vector<ShaderData> m_ShaderData;
         Vector<std::uint8_t> m_ConsecutiveVertexShaderBinary;
         Vector<std::uint8_t> m_IndexedVertexShaderBinary;
         Vector<std::uint8_t> m_FragmentShaderBinary;
